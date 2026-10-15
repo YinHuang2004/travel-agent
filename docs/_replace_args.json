@@ -1,0 +1,5 @@
+{
+  "file_id": "C:/Users/huangyin/Desktop/黄崟简历.docx",
+  "ranges": [{"begin": 1153, "end": 1525}],
+  "text": "星旅智答 —— 旅游知识库智能问答系统（后端开发）　2026.06 - 2026.10\nGitHub: github.com/YinHuang2004/（待补）\n技术栈：Python + FastAPI + LangGraph + Milvus + BGE-M3 + qwen-flash + Redis\n• RAG 全链路：LangGraph 编排「导入 + 问答」双流水线，本地 BGE-M3 编码稠密(1024 维)+稀疏双向量入 Milvus 双集合，实现文档语义切片、LLM 主体识别与向量化入库\n• 多路召回：Milvus 混合检索(稠密+稀疏 RRFRanker 融合) + HyDE 假设性文档检索 + 联网搜索三路并行，跨路 RRF 融合去重，bge-reranker 精排 + 防断崖动态截断 Top-K\n• 范围检索与澄清：主体确认四级阈值分级(确信/候选/疑似/丢弃)，候选时反问用户澄清；确认后带城市标量过滤避免跨目的地污染；qwen-flash SSE 流式生成 + 引用来源"
+}

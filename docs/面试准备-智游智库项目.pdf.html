@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>智游智库 TravelRAG —— 双选会面试准备手册</title>
+<style>
+  :root{
+    --brand:#0e7a5f;       /* 抹茶绿主色 */
+    --brand-dark:#0a5c48;
+    --accent:#d4a574;      /* 奶油橙点缀 */
+    --ink:#1f2937;
+    --ink-soft:#4b5563;
+    --bg:#f7f9f8;
+    --card:#ffffff;
+    --line:#e5e7eb;
+    --warn:#b45309;
+    --warn-bg:#fffbeb;
+    --good:#0e7a5f;
+    --good-bg:#ecfdf5;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+  body{
+    font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;
+    color:var(--ink);background:var(--bg);
+    line-height:1.75;font-size:14px;
+  }
+  .page{
+    max-width:860px;margin:0 auto;padding:0 40px;
+  }
+  /* 封面 */
+  .cover{
+    min-height:100vh;display:flex;flex-direction:column;justify-content:center;
+    background:linear-gradient(160deg,#0e7a5f 0%,#0a5c48 55%,#083f32 100%);
+    color:#fff;padding:60px 70px;page-break-after:always;
+  }
+  .cover .tag{font-size:15px;letter-spacing:3px;opacity:.85;margin-bottom:18px;}
+  .cover h1{font-size:44px;line-height:1.3;font-weight:800;margin-bottom:14px;}
+  .cover h2{font-size:20px;font-weight:500;opacity:.9;margin-bottom:40px;}
+  .cover .meta{font-size:15px;opacity:.85;line-height:2;}
+  .cover .meta b{font-weight:700;opacity:1;}
+  .cover .badge-row{display:flex;gap:12px;flex-wrap:wrap;margin-top:34px;}
+  .cover .badge{
+    background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.3);
+    padding:7px 16px;border-radius:20px;font-size:13px;
+  }
+  /* 章节 */
+  section{padding:44px 0;page-break-inside:auto;}
+  h1.sec{
+    font-size:26px;font-weight:800;color:var(--brand-dark);
+    padding-bottom:12px;margin-bottom:24px;border-bottom:3px solid var(--brand);
+    display:flex;align-items:center;gap:10px;
+  }
+  h1.sec .no{
+    display:inline-flex;width:34px;height:34px;background:var(--brand);color:#fff;
+    border-radius:8px;align-items:center;justify-content:center;font-size:16px;
+  }
+  h2.sub{font-size:18px;font-weight:700;color:var(--brand-dark);margin:26px 0 12px;padding-left:12px;border-left:4px solid var(--accent);}
+  h3.mini{font-size:15px;font-weight:700;color:var(--ink);margin:16px 0 8px;}
+  p{margin:8px 0;color:var(--ink-soft);}
+  b,strong{color:var(--ink);}
+  .lead{font-size:15px;color:var(--ink);}
+  /* 卡片 */
+  .card{
+    background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:20px 24px;margin:14px 0;box-shadow:0 1px 3px rgba(0,0,0,.04);
+  }
+  .qa{border-left:4px solid var(--brand);}
+  .qa .q{font-weight:800;color:var(--brand-dark);font-size:15px;margin-bottom:6px;}
+  .qa .q .qtag{display:inline-block;background:var(--brand);color:#fff;font-size:12px;padding:1px 8px;border-radius:4px;margin-right:8px;}
+  .qa .a{color:var(--ink-soft);}
+  .qa .a .key{color:var(--brand-dark);font-weight:700;}
+  /* 表格 */
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;background:#fff;}
+  th{background:var(--brand);color:#fff;padding:9px 12px;text-align:left;font-weight:600;}
+  td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--ink-soft);}
+  tr:nth-child(even) td{background:#fafbfb;}
+  td b{color:var(--ink);}
+  /* 高亮/提示 */
+  .tip{background:var(--good-bg);border:1px solid #d1fae5;border-radius:10px;padding:14px 18px;margin:14px 0;color:var(--ink);}
+  .tip .t{font-weight:800;color:var(--good);margin-bottom:4px;}
+  .warn{background:var(--warn-bg);border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin:14px 0;}
+  .warn .t{font-weight:800;color:var(--warn);margin-bottom:4px;}
+  .star{color:var(--brand);font-weight:700;}
+  /* 关键词标签 */
+  .kw{display:inline-block;background:#eef2f0;color:var(--brand-dark);font-size:12px;padding:2px 10px;border-radius:12px;margin:2px 4px 2px 0;}
+  /* 背诵口诀 */
+  .mantra{
+    background:linear-gradient(135deg,#fff7ed,#fef3e2);border:1px dashed var(--accent);
+    border-radius:12px;padding:18px 22px;margin:16px 0;
+  }
+  .mantra .t{font-weight:800;color:#9a5b13;margin-bottom:6px;font-size:15px;}
+  .mantra .c{font-size:15px;color:#7c4a03;font-weight:600;letter-spacing:.5px;}
+  /* 代码/术语 */
+  code{background:#f1f5f9;color:#0f172a;padding:1px 6px;border-radius:4px;font-family:"Consolas","Courier New",monospace;font-size:13px;}
+  .flow{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:16px 18px;font-family:"Consolas",monospace;font-size:12.5px;line-height:1.9;overflow-x:auto;margin:12px 0;white-space:pre;}
+  ul,ol{margin:8px 0 8px 22px;color:var(--ink-soft);}
+  li{margin:4px 0;}
+  .divider{height:1px;background:var(--line);margin:30px 0;}
+  .footer-note{text-align:center;font-size:12px;color:#9ca3af;padding:30px 0 50px;}
+  @page{size:A4;margin:0;}
+  @media print{
+    body{background:#fff;}
+    .page{max-width:100%;padding:0 34px;}
+    section{page-break-before:always;}
+    section.first{page-break-before:avoid;}
+    .cover{min-height:100vh;}
+  }
+</style>
+</head>
+<body>
+
+<!-- ============ 封面 ============ -->
+<div class="cover">
+  <div class="tag">双选会 · 项目面试准备手册</div>
+  <h1>智游智库 TravelRAG</h1>
+  <h2>基于 RAG 的旅游知识库智能问答系统</h2>
+  <div class="meta">
+    <div><b>候选人</b>：黄崟（后端开发方向）</div>
+    <div><b>技术栈</b>：Python · FastAPI · LangGraph · Milvus · BGE-M3 · qwen-flash</div>
+    <div><b>核心能力</b>：RAG 全链路 · 混合检索 · 多路召回 · 重排序 · 流式输出</div>
+    <div><b>准备日期</b>：2026 年 10 月</div>
+  </div>
+  <div class="badge-row">
+    <span class="badge">HR 面 · 项目经历表达</span>
+    <span class="badge">技术面 · RAG 原理深挖</span>
+    <span class="badge">追问预案 · 避坑指南</span>
+  </div>
+</div>
+
+<div class="page">
+
+<!-- ============ 一、一分钟项目介绍 ============ -->
+<section class="first">
+  <h1 class="sec"><span class="no">1</span>一分钟项目自我介绍（先背熟这段）</h1>
+
+  <p class="lead">面试官开口第一句通常是"<b>简单介绍下你的项目</b>"，用这段 30~40 秒的"电梯陈述"，先讲业务、再讲技术、最后讲价值。</p>
+
+  <div class="card qa">
+    <div class="q">开场陈述（可直接背诵）</div>
+    <div class="a">
+      我做了一个叫<b>「智游智库」</b>的旅游知识库智能问答系统，它是我基于尚硅谷的掌柜智库项目做的旅游行业实战版。简单说，就是把三亚、云南、厦门这些目的地的景点攻略、线路推荐、美食酒店等<b>30 篇文档</b>喂给系统，用户用自然语言提问，比如"三亚有哪些必去景点"，系统就能从知识库里<b>精准检索出最相关的片段</b>，再交给大模型流式生成带<b>引用来源</b>的答案，而不是让大模型凭空瞎编。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q">技术一句话（技术面版本）</div>
+    <div class="a">
+      技术上它是一套完整的 <span class="key">RAG（检索增强生成）</span>系统：用 <b>LangGraph</b> 编排两条流水线——<b>导入流水线</b>（文档解析 → 语义切片 → 向量化入库）和<b>检索问答流水线</b>（意图改写 → 主体确认 → 三路召回 → RRF 融合 → 重排序 → 流式生成）。向量用<b>本地 BGE-M3</b>（稠密 1024 维 + 稀疏）存进 <b>Milvus</b>，检索用<b>混合检索 + HyDE + 联网搜索</b>三路并行，最后用 <b>bge-reranker</b> 精排。这套链路解决了大模型两个核心痛点：<b>幻觉</b>和<b>知识不实时</b>。
+    </div>
+  </div>
+
+  <div class="mantra">
+    <div class="t">📌 背诵口诀（记住这 5 个词就能串起全项目）</div>
+    <div class="c">「LangGraph 编排 → BGE-M3 向量 → Milvus 混合检索 → RRF+重排 → 流式带引用」</div>
+  </div>
+
+  <div class="tip">
+    <div class="t">💡 为什么这样介绍</div>
+    先用业务场景（旅游问答）降低理解门槛，让 HR 也能听懂；再抛技术名词（RAG、LangGraph、Milvus）给技术面试官留下"真做过"的信号。切忌一上来就背 API 名。
+  </div>
+</section>
+
+<!-- ============ 二、项目全景 ============ -->
+<section>
+  <h1 class="sec"><span class="no">2</span>项目全景一张图（技术面必问"画一下架构"）</h1>
+
+  <p class="lead">技术面高频动作：<b>"你能不能画一下整体架构？"</b>。用下面这条主链路作答，边讲边在白板/纸上画。</p>
+
+  <div class="flow">用户提问
+   │
+   ▼
+【1. 意图改写 rewrite】 多轮指代消解 + 目的地提取（"那门票呢"→ 补全"三亚"）
+   │
+   ▼
+【2. 主体确认 confirm】 目的地向量匹配 → 四级阈值分级（确信/候选/疑似/丢弃）
+   │                            ├─ 确信：锁定城市，后续带 city 过滤
+   │                            └─ 候选：反问用户"您想问哪个目的地？"
+   ▼
+【3. 三路并行召回】 ──┬── ① hybrid  Milvus 混合检索（稠密+稀疏 → RRFRanker）
+                      ├── ② hyde    假设性文档检索（LLM 先写假设答案再检索）
+                      └── ③ web     百炼 WebSearch MCP 联网搜索
+   │
+   ▼
+【4. RRF 融合】 跨路融合去重（k=60）
+   │
+   ▼
+【5. 重排序 rerank】 bge-reranker-v2-m3 精排 + 防断崖动态截断 Top-K
+   │
+   ▼
+【6. 生成 answer】 qwen-flash 流式生成 → SSE 逐字输出 + 引用来源</div>
+
+  <h2 class="sub">两条流水线（LangGraph 编排）</h2>
+  <table>
+    <tr><th style="width:130px;">流水线</th><th>节点链路</th><th>作用</th></tr>
+    <tr><td><b>导入流水线</b></td><td><code>entry</code> → <code>split_recognize</code> → <code>store</code></td><td>文档解析(MinerU/md直读) → 标题树语义切片 + LLM 主体识别 → BGE-M3 向量化入 Milvus</td></tr>
+    <tr><td><b>问答流水线</b></td><td><code>rewrite → confirm → {hybrid, hyde, web} → rrf → rerank → answer</code></td><td>多轮改写 → 主体确认 → 三路召回 → 融合 → 精排 → 流式生成</td></tr>
+  </table>
+
+  <div class="tip">
+    <div class="t">💡 应答要点</div>
+    强调两个设计：① 用 <b>LangGraph</b> 把复杂流程变成"有向图"，节点可插拔、可并行（三路召回就是扇出），比写一堆 if-else 更清晰、更易扩展；② <b>范围检索</b>思想——先确认"目的地"再检索，避免跨城市内容互相污染。
+  </div>
+</section>
+
+<!-- ============ 三、技术深挖 ============ -->
+<section>
+  <h1 class="sec"><span class="no">3</span>技术深挖（RAG 核心，逐题可背）</h1>
+  <p class="lead">以下每题都是技术面围绕 RAG 的"标准考题"，答案已按"结论 + 原理 + 我的实现"结构整理，背熟关键结论即可。</p>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q1</span>什么是 RAG？为什么需要它？</div>
+    <div class="a">
+      <b>结论</b>：RAG = 检索(Retrieval) + 增强(Augmented) + 生成(Generation)，在生成答案前先从外部知识库检索相关文档，拼进 Prompt 再让大模型回答。<br>
+      <b>为什么</b>：大模型有两大先天缺陷——<b>幻觉</b>（一本正经胡说八道）和<b>知识截止</b>（训练数据不实时、不含私有知识）。RAG 把"答案依据"从模型参数里搬到了外部知识库，既降低幻觉、又能接入实时/私有数据，还<b>可追溯</b>（每个答案能指出来源）。<br>
+      <b>我的实现</b>：旅游文档 → 向量化入 Milvus → 提问时检索最相关片段 → 作为上下文喂给 qwen-flash。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q2</span>为什么选 BGE-M3？它有什么特点？</div>
+    <div class="a">
+      <b>结论</b>：BGE-M3 是目前少有的<b>同时支持稠密(dense)、稀疏(sparse)、多向量(colbert)</b>三种检索的 embedding 模型，且<b>多语言（中文效果好）</b>、支持<b>长文本(8192)</b>。<br>
+      <b>原理</b>：稠密向量擅长<b>语义匹配</b>（"三亚好玩吗"能召回"三亚景点"），但弱于<b>精确词匹配</b>（人名、专有名词）；稀疏向量（类似 BM25 的词项权重）恰好补齐精确匹配短板。两者结合 = <b>混合检索</b>，召回更全。<br>
+      <b>我的实现</b>：用 pymilvus-model 的 <code>BGEM3EmbeddingFunction</code> 本地加载，每条切片同时编码 <code>dense(1024维)</code> + <code>sparse</code> 两路向量入 Milvus。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q3</span>什么是混合检索？为什么比单一向量检索好？</div>
+    <div class="a">
+      <b>结论</b>：同时跑<b>稠密向量检索 + 稀疏向量检索</b>，再用 <b>RRF（倒数排名融合）</b>把两路结果合并。<br>
+      <b>为什么</b>：纯向量检索对专有名词、精确词条不敏感，纯关键词检索（BM25）又不懂语义。混合检索"语义 + 精确"互补，召回率更高。<br>
+      <b>RRF 原理</b>：不关心分数绝对值，只看排名——每条文档得分 = Σ 1/(k + rank)，k 通常取 60。对量纲不一致的多路分数融合特别鲁棒。<br>
+      <b>我的实现</b>：Milvus 的 <code>hybrid_search</code> 传入稠密、稀疏两个 <code>AnnSearchRequest</code>，用 <code>RRFRanker(k=60)</code> 在<b>服务端</b>直接融合。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q4</span>什么是 HyDE？它解决了什么？</div>
+    <div class="a">
+      <b>结论</b>：HyDE（Hypothetical Document Embedding，假设性文档嵌入）——先让 LLM 根据问题<b>生成一段假设答案</b>，再用这段假设答案去检索。<br>
+      <b>为什么</b>：用户提问和知识库文档存在<b>语言分布不一致</b>（问题短、口语化；文档长、书面化），直接拿问题向量检索容易匹配不上。假设答案更像"文档"，用它检索能<b>拉近语义距离</b>，提升召回质量。<br>
+      <b>我的实现</b>：三路召回中的第二路，LLM 生成假设答案 → 再编码 → 混合检索。失败时静默跳过，不阻断主链路。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q5</span>为什么要重排序（rerank）？和召回有什么区别？</div>
+    <div class="a">
+      <b>结论</b>：召回负责"快、全"（从海量里捞候选），重排负责"准"（把最相关的排前面）。两者是<b>粗排 + 精排</b>两段式。<br>
+      <b>为什么</b>：向量召回用的是 embedding 的余弦相似度，是<b>单塔</b>结构、精度有限；rerank 模型（如 bge-reranker）是<b>交叉编码器(cross-encoder)</b>，把 query 和 document <b>拼接后一起进模型</b>算相关性，精度远高于单塔。<br>
+      <b>我的实现</b>：召回 Top-20 → 送 bge-reranker-v2-m3 精排 → 加了一个<b>防断崖截断</b>：按分数降序，一旦某条分数跌破最高分的 55%，就判定"后面都不相关了"，动态截断（Top-K 不写死，由分数分布决定）。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q6</span>什么是向量数据库？为什么选 Milvus？</div>
+    <div class="a">
+      <b>结论</b>：向量数据库专门做<b>高维向量的相似度检索</b>（ANN 近似最近邻），支持海量向量的快速召回，传统关系库做不到。<br>
+      <b>为什么 Milvus</b>：开源、生态好、原生支持<b>混合检索(hybrid_search)</b>和<b>标量过滤(expr)</b>、支持稀疏向量，和 BGE-M3 完美配合。<br>
+      <b>我的实现</b>：用 <b>milvus-lite</b>（内嵌引擎，无需 Docker，API 与服务器版完全一致），建了<b>双集合</b>：<code>kb_chunks</code>（切片正文）+ <code>kb_item_names</code>（主体名，用于确认目的地）。要上线只需把连接串换成服务器地址即可。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q7</span>切片（chunking）怎么做？为什么重要？</div>
+    <div class="a">
+      <b>结论</b>：把长文档切成若干小片段再向量化。切片质量直接决定检索精度——<b>太大</b>会稀释语义、塞爆上下文；<b>太小</b>会割裂语义、丢失上下文。<br>
+      <b>我的实现</b>：按 <b>Markdown 标题树语义切片</b>（尊重文档层级，比固定字数切更合理），超长段落二次切分，片与片之间留 <code>overlap=80</code> 字符重叠 + <b>继承父标题</b>，保证语义连续；短于 30 字符的碎片直接丢弃。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q8</span>主体确认（范围检索）是什么思路？</div>
+    <div class="a">
+      <b>结论</b>：先"定范围"，再"查内容"。先判断用户问的是哪个目的地，锁定后检索时带上 <b>city 标量过滤</b>，避免"问三亚却召回云南"的跨城污染。<br>
+      <b>我的实现</b>：把问题里提取的主体名编码后，去 <code>kb_item_names</code> 集合做混合检索，按归一化相似度做<b>四级阈值分级</b>：<b>确信(≥0.64)</b>直接锁定 → <b>候选(0.62~0.64)</b>反问用户确认 → <b>疑似(0.60~0.62)</b>宽泛参考 → <b>丢弃(&lt;0.60)</b>全库检索。这是对齐原版掌柜智库的"澄清追问"交互闭环。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q9</span>多轮对话怎么处理指代？</div>
+    <div class="a">
+      <b>结论</b>：多轮对话的核心难点是<b>指代消解</b>——用户说"那门票多少钱"，"那"指代上一轮的某个目的地。<br>
+      <b>我的实现</b>：<code>rewrite</code> 节点把历史对话拼进 Prompt，让 LLM 把当前问题<b>改写成独立完整的问题</b>并提取目的地；还做了一层优化——<b>首轮且问题已含目的地关键词</b>时跳过 LLM 改写，直接正则提取，省一次调用（响应更快）。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">Q10</span>如何防止大模型幻觉？</div>
+    <div class="a">
+      <b>结论</b>：三层防线——<b>① 检索</b>给足真实依据（混合检索 + 重排 + 防断崖保证上下文相关）；<b>② Prompt</b> 明确要求"只依据给定资料回答，资料没有就说不知道"；<b>③ 可追溯</b>：答案带 citations（文件名/城市/类别/源路径），用户能核对。RAG 本质就是用"外部证据"约束生成，从根上减少幻觉。
+    </div>
+  </div>
+</section>
+
+<!-- ============ 四、HR 面 ============ -->
+<section>
+  <h1 class="sec"><span class="no">4</span>HR 面 · 高频软性问题</h1>
+  <p class="lead">HR 不考技术细节，考的是<b>项目价值、学习能力、团队协作、稳定性</b>。答案要"有数据、有故事、有成长"。</p>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">HR1</span>这个项目是你独立完成的吗？遇到的最大困难是什么？</div>
+    <div class="a">
+      是的，独立完成。最大困难是<b>向量检索的性能和准确性平衡</b>：一开始向量模型冷启动要 24 秒，首问响应很慢。我通过<b>逐段定位瓶颈</b>（用计时打点确认是 BGE-M3 首次加载占大头），做了<b>启动预热</b>（服务启动时后台预加载模型）+ <b>改写快速路径</b>（省一次 LLM 调用），把首问从 30 秒压到 6 秒左右。这段经历让我明白：<b>遇到性能问题先定位再优化，不要盲目调参</b>。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">HR2</span>你从中学到了什么？</div>
+    <div class="a">
+      三个层面：<b>技术</b>上，完整走通了 RAG 全链路，理解了"检索 + 生成"的工程闭环；<b>工程</b>上，学会用 LangGraph 把复杂流程结构化、模块化，以及"失败降级不阻断主流程"的鲁棒性设计；<b>方法论</b>上，学会了对照成熟开源项目（掌柜智库）逐节点学习、并能识别和补齐自己的差距。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">HR3</span>为什么做旅游题材？和求职有什么关系？</div>
+    <div class="a">
+      选题上我选了有<b>清晰业务场景</b>的旅游领域——六大目的地、五类内容（攻略/线路/酒店/美食/交通），比通用 RAG 更贴近真实产品。技术上它和求职方向（后端/AI 应用）直接相关：<b>RAG 是当前企业落地大模型最主流的方式</b>，这套系统证明我具备"把大模型能力封装成可用产品"的能力。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">HR4</span>你的职业规划是什么？</div>
+    <div class="a">
+      短期希望在<b>后端开发 + AI 应用</b>方向深耕，把基础打牢（我同时在系统补 Java 后端和微服务）；中期希望能独立负责一个完整模块甚至子系统，成长为能<b>从需求到落地</b>的工程师。我更看重团队的技术氛围和成长空间，愿意长期投入。
+    </div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">HR5</span>你还有什么要问我的？</div>
+    <div class="a">
+      准备 2~3 个体现"上进心"的反问，比如：① "<b>贵团队现在做大模型/AI 应用的落地场景主要有哪些？</b>"；② "<b>新人的培养和成长路径是怎样的？</b>"；③ "<b>如果我有机会加入，前三个月最希望我掌握什么？</b>"。避免一上来问薪资福利。
+    </div>
+  </div>
+
+  <div class="tip">
+    <div class="t">💡 HR 面心法</div>
+    记住 <b>STAR 法则</b>：Situation(背景) → Task(任务) → Action(行动) → Result(结果)。每个项目问题都用它组织，重点突出你的"行动"和"可量化结果"，而非罗列技术名词。
+  </div>
+</section>
+
+<!-- ============ 五、追问预案 ============ -->
+<section>
+  <h1 class="sec"><span class="no">5</span>追问预案 & 避坑（面试官可能"挖坑"的地方）</h1>
+  <p class="lead">面试官最爱"顺藤摸瓜"追问。下面列出<b>最可能被追问、也最容易被问倒</b>的点，提前想好答案。</p>
+
+  <h2 class="sub">技术追问（想清楚"为什么"）</h2>
+  <div class="card qa">
+    <div class="q"><span class="qtag">追问1</span>为什么 RRF 融合用 k=60？这个值怎么定？</div>
+    <div class="a">RRF 的 k 控制"排名对分数的敏感度"，k 越大越平滑。60 是业界常用的经验值，效果稳定。关键是 RRF <b>只依赖排名不依赖绝对分数</b>，所以对量纲不一致的多路分数特别稳。我不需要精确调它，因为后面还有 rerank 精排兜底。</div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">追问2</span>你的向量库能扛多少数据？检索慢不慢？</div>
+    <div class="a">当前是 30 篇文档、97 个切片，规模小，用的是 <b>FLAT 精确索引</b>（内积），检索毫秒级。规模上去后要换 <b>HNSW/IVF</b> 近似索引（用召回精度换速度），milvus-lite 也支持，或切到 Milvus 服务器版做分布式。这个我会如实说：<b>当前是单机验证规模，工程化需要换服务器版</b>。</div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">追问3</span>为什么用 milvus-lite 而不用服务器版？</div>
+    <div class="a">为了<b>快速验证、免去 Docker 部署成本</b>。milvus-lite 和服务器版是<b>同一套 pymilvus API</b>，代码零改动，把连接串换成 <code>http://host:19530</code> 就能无缝切到服务器版。这是"先跑通再工程化"的合理取舍，README 里我也如实标注了。</div>
+  </div>
+
+  <div class="card qa">
+    <div class="q"><span class="qtag">追问4</span>如果检索结果都不相关，你会怎么处理？</div>
+    <div class="a">有三道防线：① <b>防断崖截断</b>——rerank 后分数断崖说明没有强相关结果，会截到很少甚至返回空；② <b>联网搜索路</b>——本地没答案时，第三路 web 召回可以兜底；③ 最终生成时 Prompt 要求<b>"资料不足就明确告知"</b>，不硬编。</div>
+  </div>
+
+  <h2 class="sub">常见"挖坑"（诚实应答，别说满）</h2>
+  <table>
+    <tr><th style="width:210px;">可能的"坑"</th><th>建议应答</th></tr>
+    <tr><td><b>"这项目是不是照着教程抄的？"</b></td><td>坦诚："参考了尚硅谷掌柜智库的架构思路，但做了<b>三处关键改进/还原</b>——补齐了多模态图片理解、四级阈值澄清追问、联网搜索三路召回，并且逐节点对照原版核对了差异。"（体现不是无脑抄）</td></tr>
+    <tr><td><b>"你做的和原版有什么区别？"</b></td><td>背熟 README 第五节对照表：核心检索链路<b>同构</b>，差异主要是基础设施级替换（milvus-lite 内嵌、MinerU 走 API、MongoDB→SQLite），都是可切换的等价实现。</td></tr>
+    <tr><td><b>"你做过压测吗？QPS 多少？"</b></td><td>⚠️ <b>千万别说没做过的数字</b>。如实说："当前是单机功能验证，没做过正式压测，响应时间我实测过（预热后首问约 6 秒），但并发能力需要上服务器版 Milvus 后再测。"——诚实比虚报分高得多。</td></tr>
+    <tr><td><b>"这系统能上线吗？"</b></td><td>客观评估："功能闭环是完整的，但离生产还差几件事——换 Milvus 服务器版、加权限/多租户、做增量更新。这些我在 README 的扩展方向里都列了，心里有数。"</td></tr>
+  </table>
+
+  <div class="warn">
+    <div class="t">⚠️ 最重要的一条红线</div>
+    简历/面试里<b>只讲代码里能验证的事实</b>。没做过的压测、没有的数据，一律不说。面试官一旦追问细节发现你在编，整个项目可信度都会崩塌。宁可说"这是下一步计划"，也不要虚报。
+  </div>
+</section>
+
+<!-- ============ 六、快速记忆卡 ============ -->
+<section>
+  <h1 class="sec"><span class="no">6</span>一页速记卡（考前最后扫一遍）</h1>
+
+  <table>
+    <tr><th style="width:150px;">维度</th><th>关键点</th></tr>
+    <tr><td><b>项目名</b></td><td>智游智库 TravelRAG —— 旅游知识库智能问答（RAG）</td></tr>
+    <tr><td><b>技术栈</b></td><td>Python / FastAPI / LangGraph / Milvus / BGE-M3 / bge-reranker-v2-m3 / qwen-flash</td></tr>
+    <tr><td><b>数据</b></td><td>30 篇旅游文档（6 目的地 × 5 类），97 个切片</td></tr>
+    <tr><td><b>核心链路</b></td><td>改写 → 确认 → 三路召回(hybrid+hyde+web) → RRF → 重排 → 流式</td></tr>
+    <tr><td><b>三大亮点</b></td><td>① 混合检索(稠密+稀疏+RRF) ② HyDE 假设检索 ③ 防断崖动态截断 + 四级阈值澄清追问</td></tr>
+    <tr><td><b>解决痛点</b></td><td>大模型幻觉 + 知识不实时，答案可追溯带引用</td></tr>
+    <tr><td><b>性能</b></td><td>预热后首问约 6s（优化前 30s），做了启动预热 + 改写快速路径</td></tr>
+    <tr><td><b>诚实口径</b></td><td>单机验证规模，未压测，工程化需换 Milvus 服务器版</td></tr>
+  </table>
+
+  <div class="mantra">
+    <div class="t">🎯 终极口诀（开场 + 收尾都用得上）</div>
+    <div class="c">「业务：旅游问答 · 技术：RAG 全链路 · 亮点：混合检索 + 三路召回 + 防幻觉 · 诚实：规模小但链路完整」</div>
+  </div>
+
+  <div class="tip">
+    <div class="t">💡 考前 Checklist</div>
+    <ul>
+      <li>✅ 一分钟自我介绍（第 1 节）背到不卡壳</li>
+      <li>✅ 架构图能随手画（第 2 节主链路）</li>
+      <li>✅ RAG/HyDE/混合检索/重排/切片 五个概念能各讲 30 秒</li>
+      <li>✅ HR 面用 STAR 法则，准备一个"克服困难"的故事</li>
+      <li>✅ 把"诚实口径"刻进脑子：不虚报、不说没做过的数据</li>
+    </ul>
+  </div>
+
+  <div class="footer-note">智游智库 TravelRAG · 双选会面试准备手册 · 黄崟 · 2026.10</div>
+</section>
+
+</div>
+</body>
+</html>

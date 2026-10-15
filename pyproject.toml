@@ -1,0 +1,34 @@
+[project]
+name = "travel-rag"
+version = "0.1.0"
+description = "智游智库 - 基于 RAG 的旅游知识库智能问答系统（掌柜智库旅游行业实战版）"
+requires-python = ">=3.11"
+authors = [
+    { name = "yinhuang2004", email = "hyin20040501@gmail.com" }
+]
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+    "langgraph>=0.2.60",
+    "openai>=1.40.0",
+    "pymilvus[model]>=2.5.0",
+    "torch>=2.0.0",
+    "modelscope>=1.25.0",
+    "httpx>=0.27.0",
+    "loguru>=0.7.2",
+    "python-dotenv>=1.0.1",
+    "pydantic>=2.7.0",
+    "oss2>=2.19.1",
+    "openai-agents>=0.24.0",
+]
+
+# 项目下配置环境变量(更推荐)
+[[tool.uv.index]]
+name = "tsinghua"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[tool.uv]
+# 纯脚本项目，不做包构建（无 src 布局）
+package = false
