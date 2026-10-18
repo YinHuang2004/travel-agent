@@ -26,6 +26,7 @@ def hybrid_search(state: QueryState) -> dict:
         dense[0], sparse[0],
         top_k=settings.RECALL_TOP_K,
         confirmed_cities=state.get("confirmed_cities", []),
+        tenant_id=state.get("tenant_id", "default"),   # 多租户行级隔离（v2 schema 生效）
     )
     for h in hits:
         h["route"] = "hybrid"
@@ -45,6 +46,7 @@ def hyde_search(state: QueryState) -> dict:
             dense[0], sparse[0],
             top_k=settings.RECALL_TOP_K,
             confirmed_cities=state.get("confirmed_cities", []),
+            tenant_id=state.get("tenant_id", "default"),
         )
         for h in hits:
             h["route"] = "hyde"

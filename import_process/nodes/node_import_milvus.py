@@ -7,8 +7,16 @@ from app.clients.bge_m3_embed import embed_documents
 from app.core.logger import logger
 
 
-def embed_and_store(docs: List[dict], chunks: List[dict]) -> int:
-    """全量向量化并入库，返回 chunk 数量。"""
+def embed_and_store(docs: List[dict], chunks: List[dict],
+                    replace_titles: List[str] = None, tenant_id: str = "default") -> int:
+    """全量向量化并入库，返回 chunk 数量。
+
+    升级新增：replace_titles（增量替换前先删旧切片）、tenant_id（租户隔离字段）。
+    """
+    replace_titles = replace_titles or []
+    for title in replace_titles:
+        milvus_store.delete_by_file(title, tenant_id)
+
     # 1. chunk 唯一 id
     for c in chunks:
         c["id"] = f"{c['file_title']}#chunk_{c['part']:03d}"
@@ -25,14 +33,15 @@ def embed_and_store(docs: List[dict], chunks: List[dict]) -> int:
             continue
         seen.add(doc["item_name"])
         name_items.append({
-            "id": doc["item_name"],
+            "id": f"{doc['item_name']}@{tenant_id}",
             "name": f"{doc['item_name']} 旅游 {doc['category']}",
             "city": doc["city"],
             "category": doc["category"],
             "file_title": doc["file_title"],
+            "tenant_id": tenant_id,
         })
     name_dense, name_sparse = embed_documents([i["name"] for i in name_items])
     milvus_store.upsert_item_names(name_items, name_dense, name_sparse)
 
-    logger.info("入库完成：{} 切片 / {} 主体名", len(chunks), len(name_items))
+    logger.info("入库完成：{} 切片 / {} 主体名（tenant={}）", len(chunks), len(name_items), tenant_id)
     return len(chunks)

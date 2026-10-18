@@ -105,3 +105,65 @@ def chat_json(messages) -> str:
             logger.warning("chat_json 调用失败（第 {} 次）：{}，{}s 后重试", i + 1, str(e)[:120], wait)
             _time.sleep(wait)
     raise RuntimeError(f"chat_json 连续失败：{last_err}")
+
+
+# ==================== 升级新增：带 token 用量统计的调用（评估/实验专用，不影响旧接口） ====================
+
+def _usage_to_dict(usage) -> dict:
+    """把 OpenAI usage 对象转成普通 dict（prompt/completion/total）。"""
+    if usage is None:
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    return {
+        "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
+        "completion_tokens": getattr(usage, "completion_tokens", 0) or 0,
+        "total_tokens": getattr(usage, "total_tokens", 0) or 0,
+    }
+
+
+def chat_detailed(messages, temperature: Optional[float] = None, model: str = "") -> tuple:
+    """同步调用并返回 (回答文本, usage dict)：评估/实验需要 token 成本时使用。
+
+    与 chat() 的区别仅在于返回 usage；重试策略一致（指数退避 3 次）。
+    model 为空时用 settings.LLM_MODEL（Agent 化可传 AGENT_MODEL）。
+    """
+    import time as _time
+    messages = _normalize_messages(messages)
+    use_model = model or settings.LLM_MODEL
+    last_err = None
+    for i in range(3 + 1):
+        try:
+            resp = get_sync_client().chat.completions.create(
+                model=use_model,
+                messages=messages,
+                temperature=temperature if temperature is not None else settings.LLM_TEMPERATURE,
+            )
+            return resp.choices[0].message.content or "", _usage_to_dict(resp.usage)
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            if i < 3:
+                wait = 2 ** i
+                logger.warning("chat_detailed 调用失败（第 {} 次）：{}，{}s 后重试", i + 1, str(e)[:120], wait)
+                _time.sleep(wait)
+    raise RuntimeError(f"chat_detailed 连续失败：{last_err}")
+
+
+def chat_json_detailed(messages) -> tuple:
+    """JSON 模式调用并返回 (回答文本, usage dict)：评估 judge / Agent 工具循环使用。"""
+    import time as _time
+    messages = _normalize_messages(messages)
+    last_err = None
+    for i in range(5):
+        try:
+            resp = get_sync_client().chat.completions.create(
+                model=settings.LLM_MODEL,
+                messages=messages,
+                temperature=0.0,
+                response_format={"type": "json_object"},
+            )
+            return resp.choices[0].message.content or "", _usage_to_dict(resp.usage)
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            wait = 2 ** i
+            logger.warning("chat_json_detailed 调用失败（第 {} 次）：{}，{}s 后重试", i + 1, str(e)[:120], wait)
+            _time.sleep(wait)
+    raise RuntimeError(f"chat_json_detailed 连续失败：{last_err}")

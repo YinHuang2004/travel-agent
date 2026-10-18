@@ -1,0 +1,15 @@
+services:
+  travel-rag:
+    build: .
+    ports:
+      - "8200:8200"
+    volumes:
+      # 模型权重与数据外置（镜像保持薄）
+      - ./data:/app/data
+      - D:/ai_models/bge-m3:/models/bge-m3:ro
+      - ./.env:/app/.env:ro
+    environment:
+      - BGE_M3_PATH=/models/bge-m3
+      - MILVUS_DB_PATH=./data/milvus_travel.db
+      - HISTORY_DB_PATH=./data/history.db
+    restart: unless-stopped

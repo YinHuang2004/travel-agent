@@ -62,11 +62,12 @@ def get_query_app():
     return _query_app
 
 
-def run_retrieval(query: str, session_id: str = "", history: list = None) -> dict:
+def run_retrieval(query: str, session_id: str = "", history: list = None, tenant_id: str = "default") -> dict:
     """检索前半程（到 rerank 为止），返回 state；流式生成由调用方继续。"""
     state = get_query_app().invoke({
         "session_id": session_id,
         "query": query,
         "history": history or [],
+        "tenant_id": tenant_id,
     })
     return state

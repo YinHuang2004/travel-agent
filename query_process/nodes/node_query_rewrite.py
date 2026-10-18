@@ -15,7 +15,8 @@ def _fmt_history(history: list) -> str:
     if not history:
         return "（无，本轮为会话首轮）"
     lines = []
-    for h in history[-6:]:
+    # 窗口参数化：REWRITE_HISTORY_LIMIT 默认 6 = 升级前硬编码行为（实验③的锚定参数）
+    for h in history[-settings.REWRITE_HISTORY_LIMIT:]:
         who = "用户" if h["role"] == "user" else "助手"
         lines.append(f"{who}：{h['content'][:200]}")
     return "\n".join(lines)

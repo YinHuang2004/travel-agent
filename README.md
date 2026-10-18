@@ -165,3 +165,40 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 - 后台管理与知识库管理页面；文档增量更新（当前全量重建）；
 - 权限控制与多租户；行程规划 Agent（qwen-flash function calling）；
 - MongoDB 换回（多实例/分布式会话历史）；切回 Milvus 服务器版：`MILVUS_DB_PATH` 改为 `http://<host>:19530` 即可。
+
+## 八、升级版新增（2026-10-18：评估实验体系 + Agent 化 + 需求扩展 + Vue 前端）
+
+### 8.1 评估与 A/B 实验体系（借鉴 promptfoo 设计思想自研）
+
+- 评估集 `data/eval/eval_set.jsonl`（30 核心题五层覆盖：单轮/多轮指代/澄清/跨城市/知识库外）；
+- 基线（judge=qwen-flash 每题 2 次均值，端到端关流式）：Recall@5=0.9167、引用准确率=0.6435、Faithfulness=0.7972、P50=6.41s；
+- A/B 框架 `experiments/`（registry/runner/report：单变量/矩阵对比/回归门禁 5%）；
+- 实验结论（真实数据）：① answer prompt 约束式优于自由式（自由式拒答 0.667→0，维持 v1）；② 防断崖阈值三档无显著差异（维持 0.55）；③ 改写窗口 6 vs 8 因百炼配额耗尽未完成（框架就绪可补跑）。
+- 复现：`uv run python scripts/run_eval.py --name baseline` → `uv run python -m experiments.runner --exp <名>` → `uv run python -m experiments.report --exp <名>`
+
+### 8.2 Agent 化（planner + function calling 循环 + 复核）
+
+- `query_process/nodes/node_planner.py`：正则快速意图分类（规划/问答），qa 走原快路径零延迟；
+- 工具池：search_kb（复用检索链）/ web_search（手写 MCP）/ get_weather（演示态）/ plan_itinerary（结构化行程 JSON）；
+- 手写 while 循环最多 4 轮，超限/失败/异常一律无感降级回固定流水线；
+- `node_review.py` 复核：行程地点证据覆盖率（程序化）+ LLM 合理性检查，不合格带 issues 重算一次。
+
+### 8.3 需求扩展六项（尚硅谷需求说明第 6 节）
+
+| 扩展 | 实现 | 开关/验收 |
+|---|---|---|
+| 管理页 + Vue 前端 | `app/web/frontend/`（Vue3+Vite，聊天/登录/管理三页），构建产物挂载 static/ | `npm run build`；管理闭环可用 |
+| 增量更新 | file_hash(sha256) 登记表 + 增量扫描（新增/变更/缺失标记），变更替换幂等 | `/api/import {"rebuild":false}` |
+| 权限与多租户 | JWT 双令牌（access 2h + refresh 7d 落库可吊销/旋转）、httpOnly Cookie + Bearer 兼容、CSRF Origin 校验、RBAC(admin/user)、tenant_id 行级隔离（Milvus expr + 会话过滤） | `AUTH_ENABLED=1` 验收；种子管理员 .env |
+| 行程规划 + 推荐 | Agent 规划 → `itinerary` SSE 事件 → 行程卡片；`GET /api/recommend` 规则型推荐（非协同过滤） | 规划类问题冒烟 |
+| 视频检索 | srt/txt 时间轴切片（start/end/video_title/scenic_area），citations 扩展时间轴 | `VIDEO_RETRIEVAL_ENABLED=1` + `data/docs/video_samples/` 样例 |
+| 多模态检索 | 图片→vl 描述+OSS URL 入库，命中返回 `image_citations` 事件 | `MULTIMODAL_ENABLED=1` + `data/docs/image_samples/` 样例（当前为本地生成占位图，如实声明） |
+
+### 8.4 其他
+
+- pytest：`uv run pytest tests/ -v`（RRF 去重 / 防断崖截断【打桩】/ history 并发，5 用例）；
+- Docker：`Dockerfile` + `docker-compose.yml`（uv 薄镜像，模型与数据 volume 外置）；
+- 冒烟：`bash tests/smoke.sh`（鉴权 401/403/Cookie/CSRF/旋转吊销、增量幂等/变更/缺失/删除、视频/图片命中、Agent 降级、双租户隔离）；
+- 新依赖：pyjwt / bcrypt（passlib 与 bcrypt5 不兼容弃用）/ pytest(dev) / milvus-lite / FlagEmbedding（显式声明，防 uv 重解析裁剪 extras）。
+
+> ⚠️ 环境坑记录：`uv add` 会触发重解析——曾把 pymilvus 升到 3.0.2 导致 extras（milvus-lite/FlagEmbedding）被裁。已钉 `pymilvus[model]~=2.5.0` 并显式声明 milvus-lite 与 FlagEmbedding。

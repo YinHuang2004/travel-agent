@@ -32,4 +32,5 @@ def build_answer_messages(query: str, context: list, history: list) -> list:
 
 def build_context_node(state: QueryState) -> dict:
     """LangGraph 末端节点：rerank 结果已是最终 context，此节点预留扩展点（如联网补充、格式校验）。"""
-    return {"context": state["context"], "citations": state["citations"]}
+    return {"context": state["context"], "citations": state["citations"],
+            "image_citations": state.get("image_citations", [])}

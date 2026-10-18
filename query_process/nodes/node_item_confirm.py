@@ -44,7 +44,8 @@ def item_confirm(state: QueryState) -> dict:
     if item_names:
         dense, sparse = embed_queries(item_names)
         for name, d, s in zip(item_names, dense, sparse):
-            hits = milvus_store.hybrid_search_item_names_norm(d, s, top_k=5)
+            hits = milvus_store.hybrid_search_item_names_norm(d, s, top_k=5,
+                                                              tenant_id=state.get("tenant_id", "default"))
             if not hits:
                 continue
             top = hits[0]

@@ -10,6 +10,7 @@ class QueryState(TypedDict, total=False):
     session_id: str
     query: str
     history: List[dict]                 # 多轮历史 [{role, content}]
+    tenant_id: str                      # 多租户行级隔离（v2 schema 下参与 Milvus expr 过滤）
     # 意图理解
     rewritten_query: str
     item_names: List[str]               # LLM 提取的目的地
@@ -26,3 +27,4 @@ class QueryState(TypedDict, total=False):
     fused: List[dict]
     context: List[dict]                 # 最终送入 LLM 的证据块
     citations: List[dict]               # 引用来源
+    image_citations: List[dict]         # 图片引用（5.5-6 多模态命中）

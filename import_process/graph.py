@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """导入流水线：entry -> split -> recognize -> embed&store（LangGraph 线性编排）。"""
+import os
 import time
 from typing import List
 
@@ -15,22 +16,68 @@ from import_process.state import ImportState
 
 
 def node_entry(state: ImportState) -> dict:
-    return {"docs": load_documents(), "total_files": 0, "chunks": [], "item_names": [], "failed_files": []}
+    """入口节点：支持租户目录与增量过滤（state 传入 tenant_id / only_paths）。"""
+    from app.conf.settings import settings as _s
+    tenant_id = state.get("tenant_id") or _s.DEFAULT_TENANT
+    only_paths = state.get("only_paths") or None
+    return {"docs": load_documents(tenant_id=tenant_id, only_paths=only_paths),
+            "total_files": 0, "chunks": [], "item_names": [], "failed_files": []}
 
 
 def node_split_and_recognize(state: ImportState) -> dict:
-    """逐文档：切片 -> 主体识别。单文档失败记录后跳过（鲁棒性：导入失败不影响服务可用）。"""
+    """逐文档：切片 -> 主体识别。单文档失败记录后跳过（鲁棒性：导入失败不影响服务可用）。
+
+    升级新增：video/image 两类文档走规则化元数据 + 专用切片（不走 LLM 主体识别）；
+    每个切片补齐 tenant_id / file_hash / updated_at / chunk_type（5.5-2/3/5/6）。
+    """
+    from datetime import datetime
+
+    from app.conf.settings import settings as _s
+    from import_process.nodes.node_video import split_video_doc
+
     all_chunks: List[dict] = []
     failed: List[dict] = []
     total = 0
     for doc in state["docs"]:
         total += 1
         try:
-            recognize(doc)  # 先识别主体，切片元数据继承 city/category
-            pieces = split_markdown(doc["content"], doc["file_title"])
+            now_str = datetime.now().isoformat(timespec="seconds")
+            kind = doc.get("kind", "md")
+            if kind == "video":
+                # 视频：规则化元数据（city 从文件名，category 固定"视频"），时间轴切片
+                doc.update({"city": doc["city_guess"], "category": doc["category"],
+                            "item_name": f"{doc['city_guess']}视频讲解"})
+                pieces = split_video_doc(doc)
+                for p in pieces:
+                    p.update({"chunk_type": "video", "video_title": doc["file_title"],
+                              "scenic_area": doc["city_guess"]})
+            elif kind == "image":
+                # 图片：qwen-vl 语义描述 + OSS 上传，单 chunk（描述文本参与检索）
+                from app.clients import oss_store, vl_client
+                desc = vl_client.describe_image(
+                    doc["path"], "这是旅游知识库的一张景区实拍图。请用中文概括图片内容（地点/景物/氛围），80 字以内。"
+                ) or os.path.splitext(doc["file_title"])[0]
+                doc.update({"city": doc["city_guess"], "category": doc["category"],
+                            "item_name": f"{doc['city_guess']}图片", "content": desc})
+                url = ""
+                if oss_store.is_configured():
+                    url = oss_store.upload_image(
+                        doc["path"], f"{_s.OSS_IMG_DIR}/image_samples/{doc['file_title']}") or ""
+                if not url:
+                    url = f"file://{doc['path']}"  # OSS 未配置：本地标识（如实声明，不走公网）
+                pieces = [{"parent_title": doc["file_title"], "part": 0, "content": desc,
+                           "chunk_type": "image", "image_url": url, "scenic_area": doc["city_guess"]}]
+            else:
+                recognize(doc)  # 先识别主体，切片元数据继承 city/category
+                pieces = split_markdown(doc["content"], doc["file_title"])
+                for p in pieces:
+                    p["chunk_type"] = "text"
             for p in pieces:
                 p.update({"file_title": doc["file_title"], "category": doc["category"],
-                          "city": doc["city"], "source_path": doc["path"]})
+                          "city": doc["city"], "source_path": doc["path"],
+                          "tenant_id": doc.get("tenant_id", "default"),
+                          "file_hash": doc.get("file_hash", ""),
+                          "updated_at": now_str})
                 all_chunks.append(p)
             logger.info("[{}/{}] {}：{} 片，主体={}", total, len(state["docs"]), doc["file_title"], len(pieces), doc["item_name"])
         except Exception as e:  # noqa: BLE001
@@ -41,7 +88,10 @@ def node_split_and_recognize(state: ImportState) -> dict:
 
 def node_store(state: ImportState) -> dict:
     docs = [d for d in state["docs"] if d["file_title"] not in {f["file"] for f in state["failed_files"]}]
-    embed_and_store(docs, state["chunks"])
+    # 增量替换：变更文件先删旧切片再插入新切片（幂等，不产生重复）
+    replace_titles = state.get("replace_titles") or []
+    tenant_id = state.get("tenant_id") or "default"
+    embed_and_store(docs, state["chunks"], replace_titles=replace_titles, tenant_id=tenant_id)
     return {}
 
 

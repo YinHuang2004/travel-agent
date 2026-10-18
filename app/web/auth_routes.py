@@ -1,0 +1,103 @@
+# -*- coding: utf-8 -*-
+"""认证路由四件套：register / login / refresh / logout（5.5-3）。
+
+- 登录/刷新成功通过 Set-Cookie 下发 httpOnly 令牌（浏览器主路径）；
+- 响应体同时返回 access token（CLI/评估脚本用 Bearer 兼容路径）；
+- refresh 落库可吊销：logout 吊销 + 清 cookie；被吊销/过期的 refresh 一律 401。
+"""
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from app.conf.settings import settings
+from app.core.logger import logger
+from app.utils import auth_store
+from app.web.deps import (ACCESS_COOKIE, REFRESH_COOKIE, check_csrf, clear_auth_cookies,
+                          create_access_token, create_refresh_token, decode_token, get_current_user,
+                          set_auth_cookies)
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+class RegisterReq(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=6, max_length=64)
+    role: str = "user"          # 注册默认 user；admin 角色仅供种子/内网初始化（文档注明）
+    tenant_id: str = ""
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+@router.post("/register")
+def register(req: RegisterReq, response: Response):
+    if req.role not in ("user", "admin"):
+        raise HTTPException(400, "role 仅支持 user / admin")
+    if not settings.JWT_SECRET:
+        raise HTTPException(500, "服务端未配置 JWT_SECRET，认证不可用")
+    try:
+        user = auth_store.create_user(req.username, req.password, role=req.role, tenant_id=req.tenant_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "username": user["username"], "role": user["role"], "tenant_id": user["tenant_id"]}
+
+
+@router.post("/login")
+def login(req: LoginReq, response: Response):
+    """登录：校验密码 → 签发 access+refresh → httpOnly Cookie 下发。"""
+    user = auth_store.authenticate(req.username, req.password)
+    if not user:
+        logger.warning("登录失败：{}", req.username)
+        raise HTTPException(401, "用户名或密码错误")
+    access = create_access_token(user)
+    refresh = create_refresh_token(user)
+    set_auth_cookies(response, access, refresh)
+    logger.info("登录成功：{} tenant={}", user["username"], user["tenant_id"])
+    return {"ok": True, "access_token": access, "token_type": "bearer",
+            "username": user["username"], "role": user["role"], "tenant_id": user["tenant_id"]}
+
+
+@router.post("/refresh")
+def refresh(request: Request, response: Response):
+    """刷新 access：校验 refresh cookie/Bearer（未过期且未吊销）→ 换发新 access + 新 refresh（旋转）。"""
+    token = request.cookies.get(REFRESH_COOKIE)
+    if not token:
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    if not token:
+        raise HTTPException(401, "缺少 refresh token")
+    payload = decode_token(token, "refresh")
+    stored = auth_store.get_refresh_token(token) if payload else None
+    if not payload or not stored:
+        raise HTTPException(401, "refresh token 无效或已吊销")
+    user = auth_store.get_user_by_id(int(payload["sub"]))
+    if not user:
+        raise HTTPException(401, "用户不存在")
+    # 旋转：吊销旧 refresh，签发新 access+refresh（降低重放风险）
+    auth_store.revoke_refresh_token(token)
+    access = create_access_token(user)
+    new_refresh = create_refresh_token(user)
+    set_auth_cookies(response, access, new_refresh)
+    return {"ok": True, "access_token": access, "token_type": "bearer"}
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response):
+    """退出：吊销 refresh（落库）+ 清除两个 cookie。"""
+    token = request.cookies.get(REFRESH_COOKIE)
+    if not token:
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    if token:
+        auth_store.revoke_refresh_token(token)
+    clear_auth_cookies(response)
+    return {"ok": True}
+
+
+@router.get("/me")
+def me(user: dict = Depends(get_current_user)):
+    """当前登录用户信息（前端登录态展示；AUTH 关闭时返回匿名）。"""
+    return {"username": user["username"], "role": user["role"], "tenant_id": user.get("tenant_id", "")}

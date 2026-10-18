@@ -1,0 +1,234 @@
+# -*- coding: utf-8 -*-
+"""Agent 工具注册表：OpenAI function calling schema + 本地执行器。
+
+工具清单（与升级方案 5.4 对齐）：
+- search_kb      : 复用现有检索链（改写→确认→三路召回→RRF→重排）查知识库；
+- web_search     : 复用 node_web_search 的手写 MCP 客户端（百炼联网搜索）；
+- get_weather    : 天气工具（当前为演示态 mock，未接真实天气 API，文档如实说明）；
+- plan_itinerary : 行程规划工具，基于已收集资料合成结构化行程 JSON（见 5.5-4 schema）。
+
+设计要点：
+- execute_tool(name, arguments) -> str：统一入口，工具内部异常自己兜底返回错误文本，
+  绝不抛出（function calling 循环里工具崩溃会让整个 Agent 挂掉）；
+- search_kb 返回带 [文件|城市] 标注的证据文本，供规划引用与 citations 收集。
+"""
+import json
+from typing import Dict, List
+
+from app.conf.settings import settings
+from app.core.logger import logger
+
+# ---- OpenAI function calling 工具 schema（给模型的"工具说明书"）----
+TOOLS_SCHEMA: List[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_kb",
+            "description": "在旅游知识库中检索攻略资料（景点/线路/美食/酒店/交通）。规划行程前必须先用它获取真实资料，可换不同关键词多次调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索问题，如：成都必去景点"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "联网搜索最新信息（知识库可能没有的时效性内容）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "搜索关键词"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "查询城市天气（演示态：返回模拟数据，用于演示工具调用链路）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string", "description": "城市名，如：成都"},
+                    "date_hint": {"type": "string", "description": "日期提示，如：下周、12月"},
+                },
+                "required": ["city"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "plan_itinerary",
+            "description": "基于已收集的知识库资料生成结构化行程 JSON。信息收集足够后再调用；调用前必须先 search_kb。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string", "description": "目的城市"},
+                    "days": {"type": "integer", "description": "行程天数"},
+                    "preferences": {"type": "string", "description": "用户偏好，如：亲子、美食"},
+                },
+                "required": ["city", "days"],
+            },
+        },
+    },
+]
+
+# 收集 search_kb 命中的引用（planner 循环里读取，最终转 citations）
+_last_kb_citations: List[dict] = []
+# 收集全部工具结果文本（复核节点的"证据池"）
+_last_evidence: List[str] = []
+# 当前租户（Agent 工具链的租户隔离：search_kb 检索带 tenant 过滤）
+_current_tenant: str = "default"
+
+
+def set_tenant(tenant_id: str) -> None:
+    """Agent 任务开始前设置租户（search_kb 检索按租户过滤）。"""
+    global _current_tenant
+    _current_tenant = tenant_id or "default"
+
+
+def _tool_search_kb(query: str) -> str:
+    """复用现有检索链查知识库（Agent 的核心工具）。"""
+    from query_process.graph import run_retrieval
+
+    state = run_retrieval(query, session_id="agent-tool", tenant_id=_current_tenant)
+    if state.get("clarify_question"):
+        return f"知识库无法确定目的地：{state['clarify_question']}（请换更明确的查询词）"
+    context = state.get("context", [])
+    if not context:
+        return "知识库未命中相关内容。"
+    global _last_kb_citations
+    for c in state.get("citations", []):
+        if c not in _last_kb_citations:
+            _last_kb_citations.append(c)
+    parts = [f"（证据{i + 1}）[{c['metadata'].get('file_title', '')}|{c['metadata'].get('city', '')}]\n{c['content']}"
+             for i, c in enumerate(context)]
+    text = "\n\n".join(parts)
+    _last_evidence.append(f"[search_kb:{query}]\n{text[:2000]}")
+    return text[:3000]
+
+
+def _tool_web_search(query: str) -> str:
+    """联网搜索（复用手写 MCP 客户端的底层函数）。"""
+    from query_process.nodes.node_web_search import _call_web_search
+
+    try:
+        docs = _call_web_search(query, count=5)
+    except Exception as e:  # noqa: BLE001
+        return f"联网搜索失败：{str(e)[:120]}"
+    if not docs:
+        return "联网搜索无结果。"
+    text = "\n".join(f"- {d['title']}（{d['url']}）：{d['snippet'][:150]}" for d in docs)
+    _last_evidence.append(f"[web_search:{query}]\n{text[:1500]}")
+    return text[:2500]
+
+
+def _tool_get_weather(city: str, date_hint: str = "") -> str:
+    """天气查询（演示态 mock：未接真实天气 API，链路与真实工具完全一致）。
+
+    如实声明：返回固定示例数据。接入真实 API 时仅需替换本函数实现，
+    schema 与循环代码不变（工具注册制的意义所在）。
+    """
+    mock = (f"[演示数据] {city}{date_hint}天气：多云转晴，18~26℃，紫外线中等，"
+            f"适合户外游览；第3天夜间有小雨，建议携带雨具。")
+    _last_evidence.append(f"[get_weather:{city}] {mock}")
+    return mock
+
+
+_PLAN_PROMPT = """你是资深旅游行程规划师。请严格基于【参考资料】为用户生成行程，不要编造资料中没有的景点/餐厅/价格。
+
+只输出 JSON（不要输出任何其他内容），schema：
+{"days": [{"day": 1, "date_plan": "第1天主题", "time_slots": [{"time": "09:00", "place": "地点", "activity": "做什么", "transport": "怎么去", "budget": "预算参考", "food_tips": "餐饮建议"}], "hotel": "当晚住宿建议"}]}
+
+要求：{days}天；每天 3~5 个 time_slot；place/activity/budget 必须来自参考资料；资料不足的项目写"资料未提及"。
+
+【参考资料】
+{evidence}
+
+【规划需求】
+城市：{city}；天数：{days} 天；偏好：{preferences}
+"""
+
+
+def _tool_plan_itinerary(city: str, days: int, preferences: str = "") -> str:
+    """行程规划工具：用独立 LLM 调用把已收集资料合成为结构化行程 JSON。
+
+    JSON 解析失败自动重试 1 次（对应任务书"JSON 解析失败重试 1 次"）。
+    """
+    from app.core.llm_client import chat_json_detailed
+
+    evidence_text = "\n\n".join(_last_evidence[-6:]) or "（暂无资料，请如实输出'资料未提及'）"
+    prompt = (_PLAN_PROMPT.replace("{evidence}", evidence_text[:6000])
+              .replace("{city}", city).replace("{days}", str(days))
+              .replace("{preferences}", preferences or "无"))
+    last_err = None
+    for attempt in range(2):
+        try:
+            raw, _usage = chat_json_detailed(prompt)
+            raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+            data = json.loads(raw)
+            if not data.get("days"):
+                raise ValueError("缺少 days 字段")
+            # 追加 meta 便于前端渲染
+            data["meta"] = {"city": city, "days": days, "preferences": preferences}
+            text = json.dumps(data, ensure_ascii=False)
+            _last_evidence.append(f"[plan_itinerary:{city}x{days}] 行程JSON已生成")
+            logger.info("plan_itinerary：{} x {}天 生成成功", city, days)
+            return text
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            logger.warning("plan_itinerary 第 {} 次解析失败：{}", attempt + 1, e)
+    return f"行程生成失败：{str(last_err)[:120]}"
+
+
+def execute_tool(name: str, arguments: str) -> str:
+    """统一工具执行入口：永不抛异常（失败返回错误文本，循环继续）。"""
+    global _last_kb_citations, _last_evidence
+    try:
+        args = json.loads(arguments) if arguments else {}
+    except json.JSONDecodeError:
+        return f"工具参数 JSON 解析失败：{arguments[:120]}"
+
+    try:
+        if name == "search_kb":
+            return _tool_search_kb(str(args.get("query", "")))
+        if name == "web_search":
+            return _tool_web_search(str(args.get("query", "")))
+        if name == "get_weather":
+            return _tool_get_weather(str(args.get("city", "")), str(args.get("date_hint", "")))
+        if name == "plan_itinerary":
+            return _tool_plan_itinerary(str(args.get("city", "")),
+                                        int(args.get("days", 3)),
+                                        str(args.get("preferences", "")))
+        return f"未知工具：{name}"
+    except Exception as e:  # noqa: BLE001 —— 工具崩溃不阻断 Agent 循环
+        logger.warning("工具 {} 执行异常：{}", name, e)
+        return f"工具执行异常：{str(e)[:120]}"
+    finally:
+        if name == "search_kb":
+            pass  # citations 池由 _tool_search_kb 维护
+
+
+def reset_tool_state() -> None:
+    """每次 Agent 任务开始前重置收集池（避免跨请求串数据）。"""
+    global _last_kb_citations, _last_evidence
+    _last_kb_citations = []
+    _last_evidence = []
+
+
+def get_kb_citations() -> List[dict]:
+    """获取本次 Agent 任务收集的知识库引用（最终转 SSE citations）。"""
+    return list(_last_kb_citations)
+
+
+def get_evidence() -> List[str]:
+    """获取本次 Agent 任务的证据池（复核节点的幻觉检查依据）。"""
+    return list(_last_evidence)

@@ -16,3 +16,9 @@ web_log.txt
 
 # 敏感配置
 .env
+
+# Node
+app/web/frontend/node_modules/
+
+# 杂项
+1.3.3

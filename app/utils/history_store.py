@@ -26,6 +26,12 @@ def _get_conn() -> sqlite3.Connection:
                 created_at TEXT NOT NULL
             )
         """)
+        # 升级新增（5.5-3 行级权限）：user_id / tenant_id 列（老库 ALTER 增列，兼容已有数据）
+        for col, ddl in [("user_id", "INTEGER DEFAULT 0"), ("tenant_id", "TEXT DEFAULT 'default'")]:
+            try:
+                _conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {ddl}")
+            except Exception:  # noqa: BLE001 —— 列已存在
+                pass
         _conn.commit()
     return _conn
 
@@ -36,12 +42,14 @@ def create_session(title: str = "") -> str:
     return session_id
 
 
-def add_message(session_id: str, role: str, content: str, citations: str = "") -> None:
+def add_message(session_id: str, role: str, content: str, citations: str = "",
+                user_id: int = 0, tenant_id: str = "default") -> None:
     with _lock:
         conn = _get_conn()
         conn.execute(
-            "INSERT INTO messages (session_id, role, content, citations, created_at) VALUES (?,?,?,?,?)",
-            (session_id, role, content, citations, datetime.now().isoformat(timespec="seconds")),
+            "INSERT INTO messages (session_id, role, content, citations, created_at, user_id, tenant_id) VALUES (?,?,?,?,?,?,?)",
+            (session_id, role, content, citations, datetime.now().isoformat(timespec="seconds"),
+             int(user_id or 0), tenant_id or "default"),
         )
         conn.commit()
 
@@ -57,20 +65,46 @@ def get_history(session_id: str, limit: int = 8) -> List[Dict]:
     return [{"role": r[0], "content": r[1], "citations": r[2], "created_at": r[3]} for r in reversed(rows)]
 
 
-def list_sessions() -> List[Dict]:
-    """会话列表：session_id + 首条用户提问作为标题 + 最后活跃时间。"""
+def list_sessions(tenant_id: str = "default", user_id: int = None) -> List[Dict]:
+    """会话列表：session_id + 首条用户提问作为标题 + 最后活跃时间。
+
+    行级权限（5.5-3）：user_id 传入时只返回该用户自己的会话（admin 同样只见自己的）。
+    """
     with _lock:
         conn = _get_conn()
-        rows = conn.execute("""
-            SELECT session_id, MIN(CASE WHEN role='user' THEN content END) AS title,
-                   MAX(created_at) AS last_at, COUNT(*) AS msg_count
-            FROM messages GROUP BY session_id ORDER BY MAX(created_at) DESC
-        """).fetchall()
+        if user_id:
+            rows = conn.execute("""
+                SELECT session_id, MIN(CASE WHEN role='user' THEN content END) AS title,
+                       MAX(created_at) AS last_at, COUNT(*) AS msg_count
+                FROM messages WHERE user_id=? AND tenant_id=?
+                GROUP BY session_id ORDER BY MAX(created_at) DESC
+            """, (int(user_id), tenant_id)).fetchall()
+        else:
+            rows = conn.execute("""
+                SELECT session_id, MIN(CASE WHEN role='user' THEN content END) AS title,
+                       MAX(created_at) AS last_at, COUNT(*) AS msg_count
+                FROM messages GROUP BY session_id ORDER BY MAX(created_at) DESC
+            """).fetchall()
     return [{"session_id": r[0], "title": (r[1] or "新会话")[:30], "last_at": r[2], "msg_count": r[3]} for r in rows]
 
 
-def delete_session(session_id: str) -> None:
+def _session_owner_ok(conn: sqlite3.Connection, session_id: str, tenant_id: str, user_id: int) -> bool:
+    """校验当前用户是否为该会话的归属者（行级权限）。user_id=0（匿名/鉴权关闭）放行。"""
+    if not user_id:
+        return True
+    row = conn.execute(
+        "SELECT 1 FROM messages WHERE session_id=? AND tenant_id=? AND user_id=? LIMIT 1",
+        (session_id, tenant_id, int(user_id)),
+    ).fetchone()
+    return bool(row)
+
+
+def delete_session(session_id: str, tenant_id: str = "default", user_id: int = None) -> bool:
+    """删除会话（带行级权限校验：只能删自己的会话）。返回是否执行了删除。"""
     with _lock:
         conn = _get_conn()
+        if not _session_owner_ok(conn, session_id, tenant_id, user_id or 0):
+            return False
         conn.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
         conn.commit()
+    return True

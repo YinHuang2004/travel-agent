@@ -14,3 +14,7 @@ class ImportState(TypedDict, total=False):
     item_names: Annotated[List[dict], merge_list]  # 主体名条目
     total_files: int
     failed_files: List[dict]                       # [{file, error}]
+    # ---- 升级新增（5.5-2/3 增量与租户）----
+    tenant_id: str                                 # 导入目标租户（default = 升级前行为）
+    only_paths: List[str]                          # 增量导入：仅加载这些路径（新增/变更文件）
+    replace_titles: List[str]                      # 增量替换：入库前先删除这些文档的旧切片

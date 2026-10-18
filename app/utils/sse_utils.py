@@ -28,3 +28,20 @@ def event_done(session_id: str) -> str:
 
 def event_error(message: str) -> str:
     return sse_event("error", {"message": message})
+
+
+# ==================== 升级新增事件（additive，不影响既有事件协议） ====================
+
+def event_itinerary(itinerary: dict) -> str:
+    """结构化行程事件：Agent 规划类任务的 JSON 行程（前端渲染行程卡片）。"""
+    return sse_event("itinerary", {"itinerary": itinerary})
+
+
+def event_image_citations(image_citations: List[Dict]) -> str:
+    """图片引用事件：多模态命中图片类 chunk 时返回图片 URL + 语义描述。"""
+    return sse_event("image_citations", {"image_citations": image_citations})
+
+
+def event_verification(verification: List[Dict]) -> str:
+    """事实核验事件：答案关键断言的证据支撑标注（receipts，学 voyant）。"""
+    return sse_event("verification", {"verification": verification})

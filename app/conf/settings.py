@@ -85,6 +85,38 @@ class Settings:
     WEB_SEARCH_ENABLED: bool = True      # 有 MCP_DASHSCOPE_BASE_URL 才真正启用
     IMG_PROCESS_ENABLED: bool = True     # node_md_img 图片语义化（有 OSS 凭证才真正启用）
 
+    # ==================== 升级新增参数区（全部支持 .env 覆盖；默认值=升级前行为） ====================
+
+    # ---- 改写历史窗口（实验③锚定参数；6 = 升级前 node_query_rewrite 硬编码行为）----
+    REWRITE_HISTORY_LIMIT: int = int(os.getenv("REWRITE_HISTORY_LIMIT", "6"))
+
+    # ---- P1-A Agent 化 ----
+    AGENT_ENABLED: bool = os.getenv("AGENT_ENABLED", "1") == "1"       # 总开关（关闭=纯固定流水线）
+    AGENT_MAX_ROUNDS: int = int(os.getenv("AGENT_MAX_ROUNDS", "4"))    # function calling 最大轮数
+    AGENT_REVIEW_ENABLED: bool = os.getenv("AGENT_REVIEW_ENABLED", "1") == "1"  # 规划结果复核
+    AGENT_MODEL: str = os.getenv("AGENT_MODEL", "")                    # 空 = 沿用 LLM_MODEL
+
+    # ---- 5.5-3 权限控制与多租户（默认关 = 升级前行为）----
+    AUTH_ENABLED: bool = os.getenv("AUTH_ENABLED", "0") == "1"
+    MULTI_TENANT_ENABLED: bool = os.getenv("MULTI_TENANT_ENABLED", "0") == "1"  # 与 AUTH_ENABLED 联动
+    AUTH_DB_PATH: str = os.path.join(BASE_DIR, os.getenv("AUTH_DB_PATH", "./data/auth.db").lstrip("./"))
+    KB_REGISTRY_DB_PATH: str = os.path.join(BASE_DIR, os.getenv("KB_REGISTRY_DB_PATH", "./data/kb_registry.db").lstrip("./"))
+    DEFAULT_TENANT: str = os.getenv("DEFAULT_TENANT", "default")
+    JWT_SECRET: str = os.getenv("JWT_SECRET", "")                      # HS256 密钥，长度需 >=32
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_EXPIRE_HOURS: int = int(os.getenv("JWT_ACCESS_EXPIRE_HOURS", "2"))
+    JWT_REFRESH_EXPIRE_DAYS: int = int(os.getenv("JWT_REFRESH_EXPIRE_DAYS", "7"))
+    SEED_ADMIN_USERNAME: str = os.getenv("SEED_ADMIN_USERNAME", "")    # 启动播种管理员（可空）
+    SEED_ADMIN_PASSWORD: str = os.getenv("SEED_ADMIN_PASSWORD", "")
+    COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", "0") == "1"       # 生产 HTTPS 置 1
+
+    # ---- 5.5-5/6 视频检索 / 多模态检索（默认关；机制完整，测试样例验证）----
+    VIDEO_RETRIEVAL_ENABLED: bool = os.getenv("VIDEO_RETRIEVAL_ENABLED", "0") == "1"
+    MULTIMODAL_ENABLED: bool = os.getenv("MULTIMODAL_ENABLED", "0") == "1"
+
+    # ---- 5.6 事实核验 receipts（默认关）----
+    VERIFY_ENABLED: bool = os.getenv("VERIFY_ENABLED", "0") == "1"
+
 
 settings = Settings()
 

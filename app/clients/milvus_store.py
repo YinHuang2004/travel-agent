@@ -16,6 +16,42 @@ from app.core.logger import logger
 _client: Optional[MilvusClient] = None
 DENSE_DIM = 1024  # BGE-M3 稠密维度
 
+# ---- v2 schema 新增标量字段（5.5-2 增量 / 5.5-3 租户 / 5.5-5 视频 / 5.5-6 多模态）----
+# 老集合（无 tenant_id 字段）判定为 legacy：检索照常可用；仅在全量重建/增量首次迁移时升级到 v2
+_V2_CHUNK_FIELDS = ["tenant_id", "file_hash", "updated_at", "chunk_type",
+                    "start_time", "end_time", "video_title", "scenic_area", "image_url"]
+
+
+def _collection_fields(name: str) -> List[str]:
+    try:
+        desc = get_client().describe_collection(name)
+        return [f["name"] for f in desc.get("fields", [])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def is_chunks_v2() -> bool:
+    """切片集合是否已是 v2 schema（含 tenant_id）。"""
+    if not _has_collection(settings.CHUNKS_COLLECTION):
+        return True  # 不存在时按"可创建 v2"处理
+    return "tenant_id" in _collection_fields(settings.CHUNKS_COLLECTION)
+
+
+def ensure_v2_collections() -> bool:
+    """确保两个集合为 v2 schema；legacy 存在则 drop（由调用方负责随后重建数据）。
+
+    返回 True=执行了迁移（数据被清空，需要重新导入）；False=无需迁移。
+    触发时机：开启多租户 / 视频检索 / 多模态检索后的首次导入。
+    """
+    client = get_client()
+    migrated = False
+    for name in (settings.CHUNKS_COLLECTION, settings.ITEM_NAME_COLLECTION):
+        if _has_collection(name) and "tenant_id" not in _collection_fields(name):
+            client.drop_collection(name)
+            logger.warning("检测到 legacy schema（无 tenant_id），已删除集合 {} 以迁移 v2（需重新导入）", name)
+            migrated = True
+    return migrated
+
 
 def get_client() -> MilvusClient:
     global _client
@@ -45,6 +81,16 @@ def _ensure_chunks_collection() -> None:
     schema.add_field("file_title", DataType.VARCHAR, max_length=256)
     schema.add_field("source_path", DataType.VARCHAR, max_length=512)
     schema.add_field("part", DataType.INT64)
+    # ---- v2 新增字段（老数据迁移后才有值；检索层对空值宽容）----
+    schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
+    schema.add_field("file_hash", DataType.VARCHAR, max_length=64, default_value="")
+    schema.add_field("updated_at", DataType.VARCHAR, max_length=32, default_value="")
+    schema.add_field("chunk_type", DataType.VARCHAR, max_length=16, default_value="text")   # text|video|image
+    schema.add_field("start_time", DataType.VARCHAR, max_length=16, default_value="")       # 视频片段起
+    schema.add_field("end_time", DataType.VARCHAR, max_length=16, default_value="")         # 视频片段止
+    schema.add_field("video_title", DataType.VARCHAR, max_length=256, default_value="")     # 视频标题
+    schema.add_field("scenic_area", DataType.VARCHAR, max_length=256, default_value="")     # 所属景区
+    schema.add_field("image_url", DataType.VARCHAR, max_length=512, default_value="")       # 图片公网地址
     schema.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
     schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
 
@@ -70,6 +116,8 @@ def _ensure_names_collection() -> None:
     schema.add_field("city", DataType.VARCHAR, max_length=64)
     schema.add_field("category", DataType.VARCHAR, max_length=64)
     schema.add_field("file_title", DataType.VARCHAR, max_length=256)
+    # v2：租户隔离字段（主体名集合同样按租户过滤）
+    schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
     schema.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
     schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
 
@@ -91,39 +139,81 @@ def reset_collections() -> None:
 
 
 def upsert_chunks(chunks: List[Dict], dense: List[List[float]], sparse: List[Dict]) -> None:
-    """批量写入切片（稠密+稀疏一并入库）。"""
+    """批量写入切片（稠密+稀疏一并入库；v2 schema 额外写入租户/增量/视频/图片字段）。"""
     _ensure_chunks_collection()
-    rows = [{
-        "id": c["id"],
-        "content": c["content"],
-        "city": c.get("city", ""),
-        "category": c.get("category", ""),
-        "file_title": c.get("file_title", ""),
-        "source_path": c.get("source_path", ""),
-        "part": int(c.get("part", 0)),
-        "dense": dense[i],
-        "sparse": sparse[i],
-    } for i, c in enumerate(chunks)]
+    v2 = is_chunks_v2()
+    rows = []
+    for i, c in enumerate(chunks):
+        row = {
+            "id": c["id"],
+            "content": c["content"],
+            "city": c.get("city", ""),
+            "category": c.get("category", ""),
+            "file_title": c.get("file_title", ""),
+            "source_path": c.get("source_path", ""),
+            "part": int(c.get("part", 0)),
+            "dense": dense[i],
+            "sparse": sparse[i],
+        }
+        if v2:
+            row.update({
+                "tenant_id": c.get("tenant_id", "default"),
+                "file_hash": c.get("file_hash", ""),
+                "updated_at": c.get("updated_at", ""),
+                "chunk_type": c.get("chunk_type", "text"),
+                "start_time": c.get("start_time", ""),
+                "end_time": c.get("end_time", ""),
+                "video_title": c.get("video_title", ""),
+                "scenic_area": c.get("scenic_area", ""),
+                "image_url": c.get("image_url", ""),
+            })
+        rows.append(row)
     # milvus-lite 小批量插入
     for start in range(0, len(rows), 100):
         get_client().insert(settings.CHUNKS_COLLECTION, rows[start:start + 100])
-    logger.info("切片入库：{} 条 -> {}", len(rows), settings.CHUNKS_COLLECTION)
+    logger.info("切片入库：{} 条 -> {}（schema={}）", len(rows), settings.CHUNKS_COLLECTION, "v2" if v2 else "legacy")
 
 
 def upsert_item_names(items: List[Dict], dense: List[List[float]], sparse: List[Dict]) -> None:
-    """写入主体名集合。items 元素字段：id/name/city/category/file_title"""
+    """写入主体名集合。items 元素字段：id/name/city/category/file_title（v2 增 tenant_id）。"""
     _ensure_names_collection()
-    rows = [{
-        "id": i["id"],
-        "name": i["name"],
-        "city": i.get("city", ""),
-        "category": i.get("category", ""),
-        "file_title": i.get("file_title", ""),
-        "dense": dense[j],
-        "sparse": sparse[j],
-    } for j, i in enumerate(items)]
+    v2 = is_chunks_v2()
+    rows = []
+    for j, i in enumerate(items):
+        row = {
+            "id": i["id"],
+            "name": i["name"],
+            "city": i.get("city", ""),
+            "category": i.get("category", ""),
+            "file_title": i.get("file_title", ""),
+            "dense": dense[j],
+            "sparse": sparse[j],
+        }
+        if v2:
+            row["tenant_id"] = i.get("tenant_id", "default")
+        rows.append(row)
     get_client().insert(settings.ITEM_NAME_COLLECTION, rows)
     logger.info("主体名入库：{} 条 -> {}", len(rows), settings.ITEM_NAME_COLLECTION)
+
+
+def delete_by_file(file_title: str, tenant_id: str = "default") -> int:
+    """按 file_title 删除切片与主体名（增量替换 / 管理页删除文档）。返回被删除集合数。"""
+    client = get_client()
+    deleted = 0
+    if _has_collection(settings.CHUNKS_COLLECTION):
+        expr = f'file_title == "{file_title}"'
+        if is_chunks_v2():
+            expr += f' and tenant_id == "{tenant_id}"'
+        client.delete(settings.CHUNKS_COLLECTION, filter=expr)
+        deleted += 1
+    if _has_collection(settings.ITEM_NAME_COLLECTION):
+        expr = f'file_title == "{file_title}"'
+        if "tenant_id" in _collection_fields(settings.ITEM_NAME_COLLECTION):
+            expr += f' and tenant_id == "{tenant_id}"'
+        client.delete(settings.ITEM_NAME_COLLECTION, filter=expr)
+        deleted += 1
+    logger.info("按文档删除切片：{}（tenant={}）", file_title, tenant_id)
+    return deleted
 
 
 def _expr_for_cities(confirmed: List[str]) -> str:
@@ -136,21 +226,44 @@ def _expr_for_cities(confirmed: List[str]) -> str:
     return f"city in [{cities}]"
 
 
+def _and_expr(exprs: List[str]) -> str:
+    """拼接多个过滤表达式（AND），跳过空串。"""
+    parts = [e for e in exprs if e]
+    return " and ".join(f"({e})" for e in parts)
+
+
 def hybrid_search_chunks(query_dense: List[float], query_sparse: Dict,
-                         top_k: int = 10, confirmed_cities: Optional[List[str]] = None) -> List[Dict]:
-    """混合检索：稠密+稀疏两路 -> Milvus 服务端 RRFRanker 融合，支持 city 范围过滤。"""
+                         top_k: int = 10, confirmed_cities: Optional[List[str]] = None,
+                         tenant_id: Optional[str] = None) -> List[Dict]:
+    """混合检索：稠密+稀疏两路 -> Milvus 服务端 RRFRanker 融合。
+
+    标量过滤：city（范围检索）+ tenant_id（多租户行级隔离，仅 v2 schema 生效）。
+    legacy schema 上请求租户过滤时降级为不过滤并告警（不允许静默跨租户外泄以外的语义变更）。
+    """
     _ensure_chunks_collection()
-    expr = _expr_for_cities(confirmed_cities or [])
+    exprs = [_expr_for_cities(confirmed_cities or [])]
+    if tenant_id and tenant_id != "default":
+        if is_chunks_v2():
+            exprs.append(f'tenant_id == "{tenant_id}"')
+        else:
+            logger.warning("切片集合为 legacy schema，租户过滤不可用（本次请求忽略租户隔离）——请重新导入以迁移 v2")
+    expr = _and_expr(exprs) or None
     req_dense = AnnSearchRequest(data=[query_dense], anns_field="dense",
-                                 param={"metric_type": "IP"}, limit=top_k, expr=expr or None)
+                                 param={"metric_type": "IP"}, limit=top_k, expr=expr)
     req_sparse = AnnSearchRequest(data=[query_sparse], anns_field="sparse",
-                                  param={"metric_type": "IP"}, limit=top_k, expr=expr or None)
+                                  param={"metric_type": "IP"}, limit=top_k, expr=expr)
+    # v2 schema 才有扩展字段；legacy 集合请求不存在字段会报错，需条件化
+    if is_chunks_v2():
+        output_fields = ["content", "city", "category", "file_title", "source_path", "part",
+                         "chunk_type", "start_time", "end_time", "video_title", "scenic_area", "image_url"]
+    else:
+        output_fields = ["content", "city", "category", "file_title", "source_path", "part"]
     res = get_client().hybrid_search(
         settings.CHUNKS_COLLECTION,
         reqs=[req_dense, req_sparse],
         ranker=RRFRanker(settings.RRF_K),
         limit=top_k,
-        output_fields=["content", "city", "category", "file_title", "source_path", "part"],
+        output_fields=output_fields,
     )
     hits = []
     for r in res[0]:
@@ -164,6 +277,13 @@ def hybrid_search_chunks(query_dense: List[float], query_sparse: Dict,
                 "file_title": e.get("file_title", ""),
                 "source_path": e.get("source_path", ""),
                 "part": e.get("part", 0),
+                # v2 扩展字段（视频/图片/租户）——legacy 集合取不到时为默认值
+                "chunk_type": e.get("chunk_type", "text"),
+                "start_time": e.get("start_time", ""),
+                "end_time": e.get("end_time", ""),
+                "video_title": e.get("video_title", ""),
+                "scenic_area": e.get("scenic_area", ""),
+                "image_url": e.get("image_url", ""),
             },
             "score": float(r.get("distance", 0.0)),  # RRF 融合分
         })
@@ -202,7 +322,8 @@ def count_chunks() -> int:
     return get_client().get_collection_stats(settings.CHUNKS_COLLECTION)["row_count"]
 
 
-def hybrid_search_item_names_norm(query_dense: List[float], query_sparse: Dict, top_k: int = 5) -> List[Dict]:
+def hybrid_search_item_names_norm(query_dense: List[float], query_sparse: Dict, top_k: int = 5,
+                                  tenant_id: Optional[str] = None) -> List[Dict]:
     """主体名检索（归一化相似度 0~1）：与原版 node_item_name_confirm 完全对齐。
 
     区别：hybrid_search_item_names 用 RRFRanker（返回 RRF 分，用于排序）；
@@ -210,12 +331,16 @@ def hybrid_search_item_names_norm(query_dense: List[float], query_sparse: Dict, 
     量纲对齐原版四级阈值（>0.95 确信 / 0.8~0.95 候选 / 0.6~0.8 疑似 / <0.6 丢弃）。
     注意：旅游场景"目的地"语义匹配归一化分数整体偏低（正确命中约 0.64~0.67），
     阈值已在 node_item_confirm 按实际分布标定，机制与原版一致。
+    v2：支持 tenant_id 过滤（多租户行级隔离）。
     """
     _ensure_names_collection()
+    expr = None
+    if tenant_id and tenant_id != "default" and "tenant_id" in _collection_fields(settings.ITEM_NAME_COLLECTION):
+        expr = f'tenant_id == "{tenant_id}"'
     req_dense = AnnSearchRequest(data=[query_dense], anns_field="dense",
-                                 param={"metric_type": "IP"}, limit=top_k)
+                                 param={"metric_type": "IP"}, limit=top_k, expr=expr)
     req_sparse = AnnSearchRequest(data=[query_sparse], anns_field="sparse",
-                                  param={"metric_type": "IP"}, limit=top_k)
+                                  param={"metric_type": "IP"}, limit=top_k, expr=expr)
     res = get_client().hybrid_search(
         settings.ITEM_NAME_COLLECTION,
         reqs=[req_dense, req_sparse],
