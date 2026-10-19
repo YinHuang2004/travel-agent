@@ -52,7 +52,7 @@ TOOLS_SCHEMA: List[dict] = [
         "type": "function",
         "function": {
             "name": "get_weather",
-            "description": "查询城市天气（演示态：返回模拟数据，用于演示工具调用链路）。",
+            "description": "查询城市未来5天真实天气（Open-Meteo 开放数据），用于行程安排的天气参考。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -131,16 +131,48 @@ def _tool_web_search(query: str) -> str:
     return text[:2500]
 
 
-def _tool_get_weather(city: str, date_hint: str = "") -> str:
-    """天气查询（演示态 mock：未接真实天气 API，链路与真实工具完全一致）。
+_WMO_CODE = {
+    0: "晴", 1: "大致晴朗", 2: "局部多云", 3: "阴", 45: "雾", 48: "雾凇",
+    51: "小毛毛雨", 53: "毛毛雨", 55: "大毛毛雨", 61: "小雨", 63: "中雨", 65: "大雨",
+    66: "冻雨", 67: "强冻雨", 71: "小雪", 73: "中雪", 75: "大雪", 77: "雪粒",
+    80: "小阵雨", 81: "阵雨", 82: "强阵雨", 85: "小阵雪", 86: "大阵雪",
+    95: "雷暴", 96: "雷暴伴冰雹", 99: "强雷暴伴冰雹",
+}
 
-    如实声明：返回固定示例数据。接入真实 API 时仅需替换本函数实现，
-    schema 与循环代码不变（工具注册制的意义所在）。
+
+def _tool_get_weather(city: str, date_hint: str = "") -> str:
+    """真实天气查询（Open-Meteo 免费开放 API，无需 key）：地理编码 → 5 日预报。
+
+    接入的是真实数据源，不再是演示态 mock；API 失败时返回错误文本由模型自行
+    决定是否换工具（Agent 工具循环的正常容错，不阻断规划）。
     """
-    mock = (f"[演示数据] {city}{date_hint}天气：多云转晴，18~26℃，紫外线中等，"
-            f"适合户外游览；第3天夜间有小雨，建议携带雨具。")
-    _last_evidence.append(f"[get_weather:{city}] {mock}")
-    return mock
+    import httpx
+
+    try:
+        geo = httpx.get("https://geocoding-api.open-meteo.com/v1/search",
+                        params={"name": city, "count": 1, "language": "zh", "format": "json"}, timeout=15)
+        results = geo.json().get("results") or []
+        if not results:
+            return f"未查到城市「{city}」的地理位置。"
+        loc = results[0]
+        lat, lon, resolved = loc["latitude"], loc["longitude"], loc.get("name", city)
+        wx = httpx.get("https://api.open-meteo.com/v1/forecast",
+                       params={"latitude": lat, "longitude": lon,
+                               "daily": "temperature_2m_max,temperature_2m_min,weather_code",
+                               "timezone": "Asia/Shanghai", "forecast_days": 5}, timeout=15)
+        daily = wx.json().get("daily") or {}
+        dates = daily.get("time", [])
+        lines = [f"{resolved}（{date_hint or '未来5天'}）天气预报："]
+        for i, d in enumerate(dates[:5]):
+            code = _WMO_CODE.get((daily.get("weather_code") or [])[i], "未知")
+            tmax = (daily.get("temperature_2m_max") or [])[i]
+            tmin = (daily.get("temperature_2m_min") or [])[i]
+            lines.append(f"- {d}：{code}，{tmin}~{tmax}℃")
+        text = "\n".join(lines)
+        _last_evidence.append(f"[get_weather:{city}] {text[:300]}")
+        return text
+    except Exception as e:  # noqa: BLE001 —— 工具失败返回错误文本，循环继续
+        return f"天气查询失败（Open-Meteo）：{str(e)[:120]}"
 
 
 _PLAN_PROMPT = """你是资深旅游行程规划师。请严格基于【参考资料】为用户生成行程，不要编造资料中没有的景点/餐厅/价格。

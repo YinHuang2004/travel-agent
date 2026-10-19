@@ -129,11 +129,23 @@ def _ensure_names_collection() -> None:
     logger.info("创建集合并加载 {}", settings.ITEM_NAME_COLLECTION)
 
 
-def reset_collections() -> None:
-    """重建知识库前清空两个集合（导入幂等）。"""
+def reset_collections(tenant_id: str = None) -> None:
+    """清空知识库（导入幂等）。
+
+    升级修复（多租户正确性）：tenant_id 给定且集合为 v2 schema 时，只删该租户的
+    数据（按 expr 删除），**绝不能 drop 整个集合**——否则租户 B 的重建会把
+    租户 A 和 default 的数据全部清掉（冒烟真实踩坑）。legacy schema 无租户
+    字段，保持升级前"drop 重建"行为。
+    """
     client = get_client()
+    v2 = is_chunks_v2()
     for name in (settings.CHUNKS_COLLECTION, settings.ITEM_NAME_COLLECTION):
-        if _has_collection(name):
+        if not _has_collection(name):
+            continue
+        if tenant_id and v2 and "tenant_id" in _collection_fields(name):
+            client.delete(name, filter=f'tenant_id == "{tenant_id}"')
+            logger.info("已清空租户数据：{}（tenant={}，集合保留）", name, tenant_id)
+        else:
             client.drop_collection(name)
             logger.info("已删除集合 {}", name)
 

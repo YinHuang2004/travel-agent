@@ -173,13 +173,15 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 - 评估集 `data/eval/eval_set.jsonl`（30 核心题五层覆盖：单轮/多轮指代/澄清/跨城市/知识库外）；
 - 基线（judge=qwen-flash 每题 2 次均值，端到端关流式）：Recall@5=0.9167、引用准确率=0.6435、Faithfulness=0.7972、P50=6.41s；
 - A/B 框架 `experiments/`（registry/runner/report：单变量/矩阵对比/回归门禁 5%）；
-- 实验结论（真实数据）：① answer prompt 约束式优于自由式（自由式拒答 0.667→0，维持 v1）；② 防断崖阈值三档无显著差异（维持 0.55）；③ 改写窗口 6 vs 8 因百炼配额耗尽未完成（框架就绪可补跑）。
+- 实验结论（真实数据）：① answer prompt 约束式优于自由式（自由式拒答 0.667→0，维持 v1）；② 防断崖阈值三档无显著差异（维持 0.55）；③ 改写窗口 6vs8：A（6条）已完成（qwen3.7-plus），B 因配额耗尽中断于 27/30 待补跑。
+- 新模型基线 baseline_v2（qwen3.7-plus，2026-10-19）：Faithfulness 0.975、拒答 1.0、Recall@5 0.9167（与 flash 一致）、引用准确率 0.6435，代价 P50 33.5s（慢 5 倍）——生成质量换时延。
 - 复现：`uv run python scripts/run_eval.py --name baseline` → `uv run python -m experiments.runner --exp <名>` → `uv run python -m experiments.report --exp <名>`
 
 ### 8.2 Agent 化（planner + function calling 循环 + 复核）
 
 - `query_process/nodes/node_planner.py`：正则快速意图分类（规划/问答），qa 走原快路径零延迟；
-- 工具池：search_kb（复用检索链）/ web_search（手写 MCP）/ get_weather（演示态）/ plan_itinerary（结构化行程 JSON）；
+- Agent 验证（2026-10-19，qwen3.7-plus）：9/9 全过、零降级——真实轨迹：search_kb×3 → web_search×2+get_weather → plan_itinerary → 复核拦截"三星堆/成都博物馆路线倒错"→ 重算后 pass。
+- 工具池：search_kb（复用检索链）/ web_search（手写 MCP）/ get_weather（**真实 Open-Meteo API**，5日预报无需key）/ plan_itinerary（结构化行程 JSON）；
 - 手写 while 循环最多 4 轮，超限/失败/异常一律无感降级回固定流水线；
 - `node_review.py` 复核：行程地点证据覆盖率（程序化）+ LLM 合理性检查，不合格带 issues 重算一次。
 
@@ -192,7 +194,7 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 | 权限与多租户 | JWT 双令牌（access 2h + refresh 7d 落库可吊销/旋转）、httpOnly Cookie + Bearer 兼容、CSRF Origin 校验、RBAC(admin/user)、tenant_id 行级隔离（Milvus expr + 会话过滤） | `AUTH_ENABLED=1` 验收；种子管理员 .env |
 | 行程规划 + 推荐 | Agent 规划 → `itinerary` SSE 事件 → 行程卡片；`GET /api/recommend` 规则型推荐（非协同过滤） | 规划类问题冒烟 |
 | 视频检索 | srt/txt 时间轴切片（start/end/video_title/scenic_area），citations 扩展时间轴 | `VIDEO_RETRIEVAL_ENABLED=1` + `data/docs/video_samples/` 样例 |
-| 多模态检索 | 图片→vl 描述+OSS URL 入库，命中返回 `image_citations` 事件 | `MULTIMODAL_ENABLED=1` + `data/docs/image_samples/` 样例（当前为本地生成占位图，如实声明） |
+| 多模态检索 | 图片→vl 描述+OSS URL 入库，命中返回 `image_citations` 事件 | `MULTIMODAL_ENABLED=1` + `data/docs/image_samples/` 样例（**真实照片**，来源 Unsplash，VL 模型 qwen3-vl-plus 描述带地点上下文） |
 
 ### 8.4 其他
 

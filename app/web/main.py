@@ -104,7 +104,8 @@ def _do_import(task_id: str, rebuild: bool, tenant_id: str) -> None:
             return
 
         if force_full:
-            milvus_store.reset_collections()
+            # 多租户正确性：按租户清数据而非 drop 整个集合（否则租户B重建会清掉别人）
+            milvus_store.reset_collections(tenant_id=tenant_id if settings.MULTI_TENANT_ENABLED else None)
             state = build_graph().invoke({"tenant_id": tenant_id})
             processed_docs = state.get("docs", [])
             # 重建路径也要落 file_hash：否则登记表 hash 为空，增量比对会把全部文件误判为变更

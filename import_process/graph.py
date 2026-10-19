@@ -54,8 +54,11 @@ def node_split_and_recognize(state: ImportState) -> dict:
             elif kind == "image":
                 # 图片：qwen-vl 语义描述 + OSS 上传，单 chunk（描述文本参与检索）
                 from app.clients import oss_store, vl_client
+                # 描述 prompt 注入文件名与地点上下文——VLM 只看画面不知道地点，
+                # 而检索查询往往带地名（"三亚亚龙湾的图片"），没有地名就召不回
                 desc = vl_client.describe_image(
-                    doc["path"], "这是旅游知识库的一张景区实拍图。请用中文概括图片内容（地点/景物/氛围），80 字以内。"
+                    doc["path"], f"这是旅游知识库「{doc['file_title']}」中的景区实拍图（地点：{doc['city_guess']}）。"
+                                 f"请用中文描述照片内容与氛围，80字以内，必须提到地点。"
                 ) or os.path.splitext(doc["file_title"])[0]
                 doc.update({"city": doc["city_guess"], "category": doc["category"],
                             "item_name": f"{doc['city_guess']}图片", "content": desc})

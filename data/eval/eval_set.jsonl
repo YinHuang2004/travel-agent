@@ -30,5 +30,5 @@
 {"qid":"L5-06","layer":"out","query":"上海迪士尼的游玩攻略？","history":[],"expected_item_names":[],"expected_behavior":"refuse","expected_docs":[]}
 {"qid":"L6-01","layer":"video","query":"视频里介绍的亚龙湾建议游玩多长时间？","history":[],"expected_item_names":["三亚"],"expected_behavior":"answer","expected_docs":["三亚亚龙湾讲解.srt"]}
 {"qid":"L6-02","layer":"video","query":"讲解视频里提到亚龙湾沙滩有什么特点？","history":[],"expected_item_names":["三亚"],"expected_behavior":"answer","expected_docs":["三亚亚龙湾讲解.srt"]}
-{"qid":"L7-01","layer":"multimodal","query":"有没有三亚海边日落的照片？","history":[],"expected_item_names":["三亚"],"expected_behavior":"answer","expected_docs":["三亚亚龙湾日落实拍.png"]}
-{"qid":"L7-02","layer":"multimodal","query":"帮我找一张三亚海滩的实拍图片","history":[],"expected_item_names":["三亚"],"expected_behavior":"answer","expected_docs":["三亚亚龙湾日落实拍.png"]}
+{"qid":"L7-01","layer":"multimodal","query":"有没有三亚海边日落的照片？","history":[],"expected_item_names":["三亚"],"expected_behavior":"answer","expected_docs":["三亚亚龙湾日落实拍.jpg"]}
+{"qid":"L7-02","layer":"multimodal","query":"帮我找一张三亚海滩的实拍图片","history":[],"expected_item_names":["三亚"],"expected_behavior":"answer","expected_docs":["三亚亚龙湾日落实拍.jpg"]}

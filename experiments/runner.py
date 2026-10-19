@@ -76,8 +76,8 @@ def run_variant(exp_name: str, variant_name: str, variant_cfg: dict, items: list
     return out_path
 
 
-def run_experiment(exp_name: str, limit: int = 0) -> list:
-    """跑一个实验的全部变体，返回结果文件路径列表。"""
+def run_experiment(exp_name: str, limit: int = 0, only_variants: list = None) -> list:
+    """跑一个实验的（指定）变体，返回结果文件路径列表。"""
     exp = EXPERIMENTS[exp_name]
     items = load_eval_set()
     # 与 run_eval 一致：按扩展开关过滤层
@@ -89,6 +89,8 @@ def run_experiment(exp_name: str, limit: int = 0) -> list:
         items = items[:limit]
     paths = []
     for vname, vcfg in exp["variants"].items():
+        if only_variants and vname not in only_variants:
+            continue
         paths.append(run_variant(exp_name, vname, vcfg, items))
     return paths
 
@@ -97,16 +99,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="A/B 实验执行器")
     parser.add_argument("--exp", default="", help="实验名（registry.EXPERIMENTS 的 key）")
     parser.add_argument("--all", action="store_true", help="顺序跑全部实验")
+    parser.add_argument("--variants", default="", help="只跑指定变体，逗号分隔（如 B,C），用于补跑")
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题（冒烟用）")
     args = parser.parse_args()
 
+    only = [v.strip() for v in args.variants.split(",") if v.strip()] or None
     if args.all:
         for exp_name in EXPERIMENTS:
-            run_experiment(exp_name, limit=args.limit)
+            run_experiment(exp_name, limit=args.limit, only_variants=only)
     elif args.exp:
         if args.exp not in EXPERIMENTS:
             raise SystemExit(f"未知实验：{args.exp}（可选：{list(EXPERIMENTS)}）")
-        run_experiment(args.exp, limit=args.limit)
+        run_experiment(args.exp, limit=args.limit, only_variants=only)
     else:
         raise SystemExit("指定 --exp <名称> 或 --all")
 
