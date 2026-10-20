@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.conf.settings import settings  # noqa: E402
 from app.core.logger import logger  # noqa: E402
 from experiments.registry import EXPERIMENTS  # noqa: E402
 
@@ -74,6 +75,10 @@ def generate_report(exp_name: str) -> str:
         if len(valid) < len(rows):
             payloads[v]["metrics"] = _aggregate(valid)
             excluded_note.append(f"变体{v} 剔除 {len(rows) - len(valid)} 条 LLM 故障行（按有效 {len(valid)} 题聚合）")
+        if payloads[v].get("partial") and payloads[v].get("completed", 0) < payloads[v].get("n_questions", 0):
+            excluded_note.append(
+                f"变体{v} 为部分完成：{payloads[v]['completed']}/{payloads[v]['n_questions']} 题"
+                f"（运行中断，逐题落盘保留；补齐后重跑 runner --variants {v} 覆盖）")
     primary = exp["primary"]
     lines = [
         f"# {exp['title']}",
@@ -81,7 +86,8 @@ def generate_report(exp_name: str) -> str:
         f"- 生成时间：{payloads[variant_names[0]]['run_at']}",
         f"- 评估集：data/eval/eval_set.jsonl（{payloads[variant_names[0]]['n_questions']} 题，五层覆盖）",
         f"- 设计原则（对标 promptfoo）：单变量 / 矩阵对比 / LLM-as-Judge 断言 / 回归门禁（降幅>{int(GATE_DROP_RATIO * 100)}%判不通过）",
-        f"- judge 与生成同模型（qwen-flash），存在自评偏差风险，结论以相对比较为主",
+        f"- 生成/judge 模型（当前配置）：{settings.LLM_MODEL}，存在自评偏差风险，结论以相对比较为主；"
+        f"⚠️ 各变体若分属不同时段/模型运行（见 results JSON 的 run_at），跨变体的绝对值仅作参考",
     ]
     if excluded_note:
         lines += [f"- ⚠️ {note}" for note in excluded_note]

@@ -41,10 +41,27 @@ def _apply_variant(variant_cfg: dict) -> dict:
 
 
 def run_variant(exp_name: str, variant_name: str, variant_cfg: dict, items: list) -> str:
-    """跑一个变体，落 results_<exp>_<variant>.json，返回文件路径。"""
+    """跑一个变体，落 results_<exp>_<variant>.json，返回文件路径。
+
+    升级：逐题增量落盘（partial=true 标记）——配额耗尽/中断时已完成题目不丢失，
+    report.py 按有效行聚合即可直接出报告，无需整变体重跑。
+    """
     restore = _apply_variant(variant_cfg)
     prompt_path = variant_cfg.get("answer_prompt", "")
+    out_path = os.path.join(RESULTS_DIR, f"results_{exp_name}_{variant_name}.json")
     results = []
+
+    def _dump(final: bool) -> None:
+        metrics = aggregate([r for r in results if r.get("behavior") != "error"] or results)
+        out = {
+            "exp": exp_name, "variant": variant_name, "config": variant_cfg,
+            "n_questions": len(items), "completed": len(results), "partial": not final,
+            "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "metrics": metrics, "results": results,
+        }
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=2)
+
     try:
         logger.info("==== [{}] 变体 {} 开始：{} 题 ====", exp_name, variant_name, len(items))
         for i, item in enumerate(items, 1):
@@ -56,24 +73,25 @@ def run_variant(exp_name: str, variant_name: str, variant_cfg: dict, items: list
                      "behavior": "error", "answer": f"评估异常: {e}", "cited_docs": [],
                      "context_docs": [], "latency_s": 0, "total_tokens": 0, "behavior_correct": False}
             results.append(r)
+            _dump(final=False)  # 逐题落盘：中断可续（report 按有效行聚合）
             logger.info("[{}] {} {}/{} 行为={} 正确={}", exp_name, variant_name, i, len(items),
                         r.get("behavior"), r.get("behavior_correct"))
     finally:
         restore()  # 无论成败都恢复 settings，绝不污染后续实验
+        _dump(final=True)
 
-    metrics = aggregate(results)
-    out = {
-        "exp": exp_name, "variant": variant_name, "config": variant_cfg,
-        "n_questions": len(items),
-        "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "metrics": metrics, "results": results,
-    }
-    out_path = os.path.join(RESULTS_DIR, f"results_{exp_name}_{variant_name}.json")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=2)
     logger.info("==== [{}] 变体 {} 完成：{} ====", exp_name, variant_name,
-                json.dumps(metrics["overall"], ensure_ascii=False))
+                json.dumps(metrics_summary(out_path), ensure_ascii=False))
     return out_path
+
+
+def metrics_summary(out_path: str) -> dict:
+    """读取落盘 JSON 的整体指标（日志用）。"""
+    try:
+        with open(out_path, "r", encoding="utf-8") as f:
+            return json.load(f)["metrics"]["overall"]
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def run_experiment(exp_name: str, limit: int = 0, only_variants: list = None) -> list:

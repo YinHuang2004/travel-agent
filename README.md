@@ -173,8 +173,8 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 - 评估集 `data/eval/eval_set.jsonl`（30 核心题五层覆盖：单轮/多轮指代/澄清/跨城市/知识库外）；
 - 基线（judge=qwen-flash 每题 2 次均值，端到端关流式）：Recall@5=0.9167、引用准确率=0.6435、Faithfulness=0.7972、P50=6.41s；
 - A/B 框架 `experiments/`（registry/runner/report：单变量/矩阵对比/回归门禁 5%）；
-- 实验结论（真实数据）：① answer prompt 约束式优于自由式（自由式拒答 0.667→0，维持 v1）；② 防断崖阈值三档无显著差异（维持 0.55）；③ 改写窗口 6vs8：A（6条）已完成（qwen3.7-plus），B 因配额耗尽中断于 27/30 待补跑。
-- 新模型基线 baseline_v2（qwen3.7-plus，2026-10-19）：Faithfulness 0.975、拒答 1.0、Recall@5 0.9167（与 flash 一致）、引用准确率 0.6435，代价 P50 33.5s（慢 5 倍）——生成质量换时延。
+- 实验结论（真实数据）：① answer prompt 约束式优于自由式（自由式拒答 0.667→0，维持 v1）；② 防断崖阈值三档无显著差异（维持 0.55）；③ 改写窗口 6vs8：A/B 均 30 题完整（qwen3.7-plus 同模型）——消解正确率 1.0 持平、B 忠实度降 5.6% 触发门禁，**维持 6 条**；实验②C 已补跑完整 30 题（plus 口径参考），三组实验全部完成。
+- 新模型基线 baseline_v2（qwen3.7-plus→当前 qwen-max，2026-10-19/20）：Faithfulness 0.975、拒答 1.0、Recall@5 0.9167（与 flash 一致）、引用准确率 0.6435，代价 P50 33.5s（慢 5 倍）——生成质量换时延。
 - 复现：`uv run python scripts/run_eval.py --name baseline` → `uv run python -m experiments.runner --exp <名>` → `uv run python -m experiments.report --exp <名>`
 
 ### 8.2 Agent 化（planner + function calling 循环 + 复核）
