@@ -12,10 +12,11 @@ _PROMPT_PATH = os.path.join(BASE_DIR, "prompts", "query_rewrite.txt")
 
 
 def _fmt_history(history: list) -> str:
+    """把最近对话压缩为提示词文本，并限制单条长度控制上下文成本。"""
     if not history:
         return "（无，本轮为会话首轮）"
     lines = []
-    # 窗口参数化：REWRITE_HISTORY_LIMIT 默认 6 = 升级前硬编码行为（实验③的锚定参数）
+    # 窗口参数由评测配置控制，便于比较上下文成本与改写质量。
     for h in history[-settings.REWRITE_HISTORY_LIMIT:]:
         who = "用户" if h["role"] == "user" else "助手"
         lines.append(f"{who}：{h['content'][:200]}")
@@ -31,10 +32,11 @@ def _fallback_extract(query: str, history: list) -> list:
 
 
 def query_rewrite(state: QueryState) -> dict:
+    """生成自包含检索问题与目的地候选；模型失败时退回规则抽取。"""
     query = state["query"]
     history = state.get("history", []) or []
 
-    # ---- 快速路径：首轮 + 已含目的地关键词 → 跳过 LLM 改写，直接正则提取（省一次 ~4s LLM 调用）----
+    # 首轮已含明确目的地时，原问题已可独立检索，无需调用模型改写。
     if not history:
         direct = _fallback_extract(query, [])
         if direct:
@@ -43,7 +45,8 @@ def query_rewrite(state: QueryState) -> dict:
 
     prompt = open(_PROMPT_PATH, encoding="utf-8").read()
     try:
-        raw = chat_json(prompt.replace("{history}", _fmt_history(history)).replace("{query}", query))
+        raw = chat_json(prompt.replace("{history}", _fmt_history(history)).replace("{query}", query),
+                        purpose="query_rewrite")
         raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         data = json.loads(raw)
         rewritten = str(data.get("rewritten_query", "")).strip() or query

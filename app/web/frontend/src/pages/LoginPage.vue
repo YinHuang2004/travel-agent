@@ -37,8 +37,10 @@ const busy = ref(false)
 const router = useRouter()
 const refreshMe = inject('refreshMe')
 
+/** 在登录和注册表单间切换，并清除上一模式的错误提示。 */
 function toggleMode() { mode.value = mode.value === 'login' ? 'register' : 'login'; error.value = '' }
 
+/** 注册模式先创建账号，再统一登录、刷新全局用户并返回首页。 */
 async function submit() {
   error.value = ''
   busy.value = true

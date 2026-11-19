@@ -16,13 +16,13 @@ from app.core.logger import logger
 _client: Optional[MilvusClient] = None
 DENSE_DIM = 1024  # BGE-M3 稠密维度
 
-# ---- v2 schema 新增标量字段（5.5-2 增量 / 5.5-3 租户 / 5.5-5 视频 / 5.5-6 多模态）----
-# 老集合（无 tenant_id 字段）判定为 legacy：检索照常可用；仅在全量重建/增量首次迁移时升级到 v2
+# 扩展字段同时承载增量更新、租户隔离和多模态元数据；旧集合仍允许只读检索。
 _V2_CHUNK_FIELDS = ["tenant_id", "file_hash", "updated_at", "chunk_type",
                     "start_time", "end_time", "video_title", "scenic_area", "image_url"]
 
 
 def _collection_fields(name: str) -> List[str]:
+    """读取集合字段；集合不存在或 Milvus 暂不可用时返回空列表供兼容逻辑判断。"""
     try:
         desc = get_client().describe_collection(name)
         return [f["name"] for f in desc.get("fields", [])]
@@ -54,6 +54,7 @@ def ensure_v2_collections() -> bool:
 
 
 def get_client() -> MilvusClient:
+    """复用 Milvus 客户端，避免每次检索都重新打开本地数据库或网络连接。"""
     global _client
     if _client is None:
         _client = MilvusClient(settings.MILVUS_DB_PATH)
@@ -61,10 +62,12 @@ def get_client() -> MilvusClient:
 
 
 def _has_collection(name: str) -> bool:
+    """统一集合存在性检查，便于创建、迁移和测试替换客户端。"""
     return get_client().has_collection(name)
 
 
 def _ensure_chunks_collection() -> None:
+    """创建并加载切片集合；已存在的集合只尝试恢复到可检索状态。"""
     client = get_client()
     if _has_collection(settings.CHUNKS_COLLECTION):
         # milvus-lite 集合重启后为 released，检索前需确保已 load
@@ -81,7 +84,7 @@ def _ensure_chunks_collection() -> None:
     schema.add_field("file_title", DataType.VARCHAR, max_length=256)
     schema.add_field("source_path", DataType.VARCHAR, max_length=512)
     schema.add_field("part", DataType.INT64)
-    # ---- v2 新增字段（老数据迁移后才有值；检索层对空值宽容）----
+    # 默认值允许迁移后的旧文档与新文档共用同一读取路径。
     schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
     schema.add_field("file_hash", DataType.VARCHAR, max_length=64, default_value="")
     schema.add_field("updated_at", DataType.VARCHAR, max_length=32, default_value="")
@@ -103,6 +106,7 @@ def _ensure_chunks_collection() -> None:
 
 
 def _ensure_names_collection() -> None:
+    """创建并加载主体名集合，用于目的地确认阶段的轻量混合检索。"""
     client = get_client()
     if _has_collection(settings.ITEM_NAME_COLLECTION):
         try:
@@ -329,6 +333,7 @@ def hybrid_search_item_names(query_dense: List[float], query_sparse: Dict, top_k
 
 
 def count_chunks() -> int:
+    """返回当前切片行数；尚未建库时按空知识库处理。"""
     if not _has_collection(settings.CHUNKS_COLLECTION):
         return 0
     return get_client().get_collection_stats(settings.CHUNKS_COLLECTION)["row_count"]

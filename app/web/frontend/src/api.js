@@ -1,6 +1,6 @@
-// API 封装：同源 fetch（cookie 由浏览器自动携带，httpOnly 方案前端无需管 token）
-// 401 时自动走 /api/auth/refresh 换发新 access 后重放一次（对应 5.5-3 拦截器设计）
+// 同源 fetch 会自动携带 httpOnly Cookie；401 时刷新 access 后只重放一次，避免递归重试。
 
+/** 统一处理 JSON、认证刷新与后端 detail 错误，调用方只接收数据或 Error。 */
 async function request(url, options = {}, retried = false) {
   const resp = await fetch(url, {
     credentials: 'same-origin',
@@ -22,42 +22,61 @@ async function request(url, options = {}, retried = false) {
 }
 
 export const api = {
+  /** 发送无请求体的读取请求。 */
   get: (url) => request(url),
+  /** 把对象序列化为 JSON 后发送 POST。 */
   post: (url, body) => request(url, { method: 'POST', body: JSON.stringify(body || {}) }),
+  /** 发送删除请求并返回后端确认结果。 */
   del: (url) => request(url, { method: 'DELETE' }),
 
-  // ---- 认证 ----
+  /** 登录并让浏览器接收认证 Cookie。 */
   login: (username, password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  /** 创建账号；角色参数由注册页显式提供。 */
   register: (username, password, role = 'user') => request('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password, role }) }),
+  /** 吊销 refresh token 并清除 Cookie。 */
   logout: () => request('/api/auth/logout', { method: 'POST' }),
+  /** 探测当前登录态；未登录时转换为 null 便于页面初始化。 */
   me: () => request('/api/auth/me').catch(() => null),
 
-  // ---- 会话 ----
+  /** 获取当前用户可见的会话摘要。 */
   sessions: () => request('/api/sessions'),
+  /** 获取指定会话的消息历史。 */
   history: (sid) => request(`/api/sessions/${sid}/history`),
+  /** 删除属于当前用户的会话。 */
   deleteSession: (sid) => request(`/api/sessions/${sid}`, { method: 'DELETE' }),
+  /** 基于会话上下文请求轻量推荐。 */
   recommend: (sid) => request(`/api/recommend?session_id=${encodeURIComponent(sid)}`),
 
-  // ---- 管理 ----
+  /** 获取当前租户的知识库登记文档。 */
   kbDocs: () => request('/api/admin/kb/docs'),
+  /** 获取源文件已缺失但尚未确认删除的记录。 */
   kbMissing: () => request('/api/admin/kb/missing'),
+  /** 删除文档登记及其向量切片；标题必须编码后进入路径。 */
   kbDeleteDoc: (title) => request(`/api/admin/kb/docs/${encodeURIComponent(title)}`, { method: 'DELETE' }),
+  /** 获取本进程保留的导入任务历史。 */
   adminTasks: () => request('/api/admin/tasks'),
+  /** 启动全量或增量导入任务。 */
   startImport: (rebuild) => request('/api/import', { method: 'POST', body: JSON.stringify({ rebuild }) }),
+  /** 轮询单个导入任务的进度快照。 */
   importStatus: (taskId) => request(`/api/import/${taskId}`),
+  /** 获取当前向量切片总数。 */
   kbStatus: () => request('/api/kb/status'),
+  /** 查询当前用户所属的 Agent 运行及检查点。 */
+  agentRun: (runId) => request(`/api/agent/runs/${encodeURIComponent(runId)}`),
+  /** 请求 Agent 在下一个安全轮次边界取消。 */
+  cancelAgentRun: (runId) => request(`/api/agent/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
 }
 
 /**
  * SSE 流式问答：POST /api/chat，解析 event/data 帧并回调 handlers。
  * 事件顺序：start → citations → [image_citations] → [itinerary] → token×N → done / error
  */
-export async function streamChat(query, sessionId, handlers = {}) {
+export async function streamChat(query, sessionId, handlers = {}, agentRunId = '') {
   const resp = await fetch('/api/chat', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, session_id: sessionId }),
+    body: JSON.stringify({ query, session_id: sessionId, agent_run_id: agentRunId }),
   })
   if (!resp.ok || !resp.body) {
     let detail = resp.statusText

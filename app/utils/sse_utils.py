@@ -10,6 +10,7 @@ def sse_event(event: str, data: dict) -> str:
 
 
 def event_start(session_id: str, query: str, rewritten: str) -> str:
+    """通知前端一次回答已建立，并同步会话 ID 与实际检索问题。"""
     return sse_event("start", {"session_id": session_id, "query": query, "rewritten_query": rewritten})
 
 
@@ -19,18 +20,29 @@ def event_citations(citations: List[Dict]) -> str:
 
 
 def event_token(token: str) -> str:
+    """封装增量文本片段；前端应按到达顺序追加而非覆盖。"""
     return sse_event("token", {"token": token})
 
 
 def event_done(session_id: str) -> str:
+    """发送正常结束哨兵，使前端关闭流并保留当前会话。"""
     return sse_event("done", {"session_id": session_id})
 
 
+def event_status(status: dict) -> str:
+    """Agent 实时阶段/工具进度，不包含完整工具结果，避免把大块证据推给浏览器。"""
+    return sse_event("status", status)
+
+
+def event_metrics(metrics: dict) -> str:
+    """单次请求的轮数、工具数、降级和完整 Token 分类账。"""
+    return sse_event("metrics", {"metrics": metrics})
+
+
 def event_error(message: str) -> str:
+    """把可展示的失败信息放入 SSE 协议，避免流中断只表现为网络错误。"""
     return sse_event("error", {"message": message})
 
-
-# ==================== 升级新增事件（additive，不影响既有事件协议） ====================
 
 def event_itinerary(itinerary: dict) -> str:
     """结构化行程事件：Agent 规划类任务的 JSON 行程（前端渲染行程卡片）。"""

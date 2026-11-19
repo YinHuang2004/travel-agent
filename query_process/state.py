@@ -27,4 +27,4 @@ class QueryState(TypedDict, total=False):
     fused: List[dict]
     context: List[dict]                 # 最终送入 LLM 的证据块
     citations: List[dict]               # 引用来源
-    image_citations: List[dict]         # 图片引用（5.5-6 多模态命中）
+    image_citations: List[dict]         # 图片命中的 URL、描述与景区信息

@@ -42,6 +42,7 @@ def split_markdown(content: str, file_title: str) -> List[dict]:
     buffer_title, buffer_lines, buffer_len = "", [], 0
 
     def flush():
+        """把当前缓冲区提交为满足最小长度的切片，并清空正文缓冲。"""
         nonlocal buffer_title, buffer_lines, buffer_len
         text = "\n".join(buffer_lines).strip()
         if len(text) >= settings.MIN_CHUNK_LEN:

@@ -15,6 +15,7 @@ VALID_CATEGORIES = {"景点介绍", "线路推荐", "酒店信息", "美食推�
 
 
 def _load_prompt() -> str:
+    """每次读取提示词文件，使开发期修改无需重启导入进程。"""
     with open(_PROMPT_PATH, "r", encoding="utf-8") as f:
         return f.read()
 
@@ -24,7 +25,8 @@ def recognize(doc: dict) -> dict:
     prompt_tpl = _load_prompt()
     head = doc["content"][:600]
     try:
-        raw = chat_json(prompt_tpl.replace("{file_title}", doc["file_title"]).replace("{content}", head))
+        raw = chat_json(prompt_tpl.replace("{file_title}", doc["file_title"]).replace("{content}", head),
+                        purpose="import_item_recognition")
         # 剥离可能的 markdown 代码块包裹
         raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         meta = json.loads(raw)

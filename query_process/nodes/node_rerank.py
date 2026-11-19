@@ -14,6 +14,7 @@ from query_process.state import QueryState
 
 
 def rerank_nodes(state: QueryState) -> dict:
+    """精排融合候选并按分数断崖动态截断，同时生成可追溯引用。"""
     fused = state["fused"]
     if not fused:
         return {"context": [], "citations": []}
@@ -27,7 +28,7 @@ def rerank_nodes(state: QueryState) -> dict:
         ranked.append(item)
     ranked.sort(key=lambda x: x["rerank_score"], reverse=True)
 
-    # ---- 防断崖截断 ----
+    # 首个低于最高分比例阈值的位置被视为相关性断崖。
     top_score = ranked[0]["rerank_score"] if ranked else 0.0
     cut = len(ranked)
     for i, item in enumerate(ranked):
@@ -59,7 +60,7 @@ def rerank_nodes(state: QueryState) -> dict:
                 "category": m.get("category", ""),
                 "source_path": m.get("source_path", ""),
             }
-            # 5.5-5 视频命中：citations 扩展时间轴定位信息
+            # 视频引用保留时间轴，前端可直接定位到相关片段。
             if m.get("video_title"):
                 cite.update({
                     "video_title": m.get("video_title", ""),
@@ -68,7 +69,7 @@ def rerank_nodes(state: QueryState) -> dict:
                     "end_time": m.get("end_time", ""),
                 })
             citations.append(cite)
-        # 5.5-6 图片命中：独立 image_citations（图片 URL + 语义描述 + 景区）
+        # 图片引用单独发送，避免普通文本引用协议承载媒体展示字段。
         if m.get("chunk_type") == "image" or m.get("image_url"):
             image_citations.append({
                 "file_title": m.get("file_title", ""),

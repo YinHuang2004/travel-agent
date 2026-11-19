@@ -70,6 +70,7 @@ const busy = ref(false)
 const taskNote = ref('')
 let pollTimer = null
 
+/** 同步文档与缺失列表；权限不足时保留可理解的页面提示。 */
 async function loadDocs() {
   try {
     const r = await api.kbDocs()
@@ -77,9 +78,12 @@ async function loadDocs() {
   } catch (e) { docs.value = []; if (e.status === 403) taskNote.value = '需要 admin 角色' }
   try { missing.value = (await api.kbMissing()).missing } catch (e) { /* ignore */ }
 }
+/** 加载进程内的导入任务历史，接口不可用时显示空列表。 */
 async function loadTasks() { try { tasks.value = await api.adminTasks() } catch (e) { tasks.value = [] } }
+/** 刷新知识库切片总数。 */
 async function loadKb() { try { kbChunks.value = (await api.kbStatus()).chunks } catch (e) { /* ignore */ } }
 
+/** 启动导入并轮询到终态；全量模式先要求用户确认破坏性重建。 */
 async function doImport(rebuild) {
   if (rebuild && !confirm('全量重建会清空知识库并重新导入，确认？')) return
   busy.value = true
@@ -100,6 +104,7 @@ async function doImport(rebuild) {
   } catch (e) { taskNote.value = `启动失败：${e.message}`; busy.value = false }
 }
 
+/** 经用户确认后删除单文档，并刷新文档列表与切片计数。 */
 async function removeDoc(title) {
   if (!confirm(`删除「${title}」及其全部切片？删除后检索不再命中。`)) return
   try { await api.kbDeleteDoc(title); loadDocs(); loadKb() } catch (e) { alert(e.message) }

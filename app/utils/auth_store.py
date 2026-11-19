@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """用户与租户存储（SQLite 独立 auth.db）：用户表 + refresh token 表。
 
-对应 5.5-3 生产级方案：
 - users：id / username(唯一) / password_hash(bcrypt加盐) / role(admin|user) / tenant_id / created_at；
 - refresh_tokens：落库可吊销的 refresh token（token_hash / user_id / expires_at / revoked）；
-- AUTH_ENABLED=False 时本模块不会被调用（依赖层短路），行为与升级前一致。
+- AUTH_ENABLED=False 时鉴权依赖会直接使用匿名用户，本模块不参与请求路径。
 
 纪律：密码只存 bcrypt 哈希；refresh token 只存 sha256 指纹（泄露库不等于泄露令牌）。
 """
@@ -23,6 +22,7 @@ _conn: Optional[sqlite3.Connection] = None
 
 
 def _get_conn() -> sqlite3.Connection:
+    """延迟初始化认证数据库；调用方必须在模块锁内使用共享连接。"""
     global _conn
     if _conn is None:
         _conn = sqlite3.connect(settings.AUTH_DB_PATH, check_same_thread=False)
@@ -57,6 +57,7 @@ def hash_password(plain: str) -> str:
 
 
 def verify_password(plain: str, hashed: str) -> bool:
+    """校验 bcrypt 哈希；损坏或非预期格式按认证失败处理，不泄露解析细节。"""
     import bcrypt
     try:
         return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
@@ -88,6 +89,7 @@ def _tenant_from(username: str) -> str:
 
 
 def get_user(username: str) -> Optional[Dict]:
+    """按唯一用户名读取认证记录，未命中返回 ``None``。"""
     with _lock:
         conn = _get_conn()
         row = conn.execute(
@@ -99,6 +101,7 @@ def get_user(username: str) -> Optional[Dict]:
 
 
 def get_user_by_id(user_id: int) -> Optional[Dict]:
+    """按主键读取用户，供 refresh token 换取新访问令牌。"""
     with _lock:
         conn = _get_conn()
         row = conn.execute(
@@ -117,13 +120,13 @@ def authenticate(username: str, password: str) -> Optional[Dict]:
     return None
 
 
-# ---- refresh token 落库与吊销 ----
-
 def _token_fingerprint(token: str) -> str:
+    """计算不可逆令牌指纹，避免数据库泄露时暴露可直接使用的 refresh token。"""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def save_refresh_token(token: str, user_id: int, expires_at: datetime) -> None:
+    """保存 refresh token 指纹及有效期；同一令牌重复写入时重置为有效。"""
     with _lock:
         conn = _get_conn()
         conn.execute(
@@ -151,6 +154,7 @@ def get_refresh_token(token: str) -> Optional[Dict]:
 
 
 def revoke_refresh_token(token: str) -> None:
+    """软吊销 refresh token，使后续刷新失败同时保留审计记录。"""
     with _lock:
         conn = _get_conn()
         conn.execute("UPDATE refresh_tokens SET revoked=1 WHERE token_hash=?", (_token_fingerprint(token),))

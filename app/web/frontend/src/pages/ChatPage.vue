@@ -22,7 +22,14 @@
         </div>
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
           <div class="bubble">
+            <div v-if="m.status && m.typing" class="agent-status">⚙ {{ m.status }}</div>
             <div class="text">{{ m.content }}<span v-if="m.typing" class="cursor">▌</span></div>
+            <div v-if="m.metrics" class="run-metrics">
+              {{ m.metrics.mode === 'rag' ? 'RAG' : 'Agent' }} ·
+              {{ m.metrics.rounds || 0 }} 轮 · {{ m.metrics.tool_calls || 0 }} 次工具 ·
+              {{ m.metrics.trace?.usage?.total_tokens || 0 }} tokens
+              <template v-if="m.metrics.fallback"> · 已降级</template>
+            </div>
             <!-- 引用来源 -->
             <div v-if="m.citations && m.citations.length" class="citations">
               <span class="chip" v-for="(c, j) in m.citations" :key="j">
@@ -58,6 +65,7 @@
         <textarea v-model="input" :rows="2" placeholder="输入旅游问题…（Enter 发送 / Shift+Enter 换行）"
                   @keydown.enter.exact.prevent="send" :disabled="loading"></textarea>
         <button :disabled="loading || !input.trim()" @click="send">{{ loading ? '回答中…' : '发送' }}</button>
+        <button v-if="loading && activeRunId" class="danger" @click="cancelRun">取消规划</button>
       </div>
     </section>
   </div>
@@ -73,11 +81,15 @@ const messages = ref([])
 const input = ref('')
 const loading = ref(false)
 const msgBox = ref(null)
+const activeRunId = ref('')
 
+/** 等待 Vue 完成 DOM 更新后滚动到底部，确保新 token 可见。 */
 function scrollBottom() { nextTick(() => { if (msgBox.value) msgBox.value.scrollTop = msgBox.value.scrollHeight }) }
 
+/** 刷新当前用户可见的会话侧栏。 */
 async function loadSessions() { sessions.value = await api.sessions() }
 
+/** 切换会话并把持久化引用 JSON 恢复为渲染对象。 */
 function loadSession(sid) {
   sessionId.value = sid
   messages.value = []
@@ -92,10 +104,19 @@ function loadSession(sid) {
   })
 }
 
+/** 容忍旧数据中的空值或损坏 JSON，避免单条引用阻断历史回放。 */
 function safeParse(s) { try { return s ? JSON.parse(s) : null } catch (e) { return null } }
 
+/** 清空本地会话 ID，让下一次发送由后端创建新会话。 */
 function newSession() { sessionId.value = ''; messages.value = [] }
 
+/** 为当前活动规划发送取消请求；普通 RAG 没有运行 ID，按钮不会出现。 */
+async function cancelRun() {
+  if (!activeRunId.value) return
+  try { await api.cancelAgentRun(activeRunId.value) } catch (e) { alert(e.message) }
+}
+
+/** 删除会话并同步侧栏；若删除当前会话则先回到新会话状态。 */
 async function removeSession(sid) {
   try {
     await api.deleteSession(sid)
@@ -104,13 +125,14 @@ async function removeSession(sid) {
   } catch (e) { alert(e.message) }
 }
 
+/** 建立 SSE 问答流，把各类事件增量合并到同一条助手消息。 */
 async function send() {
   const q = input.value.trim()
   if (!q || loading.value) return
   input.value = ''
   loading.value = true
   messages.value.push({ role: 'user', content: q })
-  const assistant = { role: 'assistant', content: '', typing: true, citations: null, itinerary: null, image_citations: null }
+  const assistant = { role: 'assistant', content: '', typing: true, citations: null, itinerary: null, image_citations: null, status: '', metrics: null }
   messages.value.push(assistant)
   scrollBottom()
 
@@ -120,9 +142,18 @@ async function send() {
       citations: (d) => { assistant.citations = d.citations },
       image_citations: (d) => { assistant.image_citations = d.image_citations },
       itinerary: (d) => { assistant.itinerary = d.itinerary },
+      status: (d) => {
+        assistant.status = d.message || d.event || '处理中'
+        if (d.run_id) activeRunId.value = d.run_id
+        scrollBottom()
+      },
+      metrics: (d) => {
+        assistant.metrics = d.metrics
+        if (d.metrics?.mode && d.metrics.mode !== 'clarify') activeRunId.value = ''
+      },
       token: (d) => { assistant.content += d.token; scrollBottom() },
       error: (d) => { assistant.content += `\n[错误] ${d.message}` },
-    })
+    }, activeRunId.value)
   } catch (e) {
     assistant.content += `\n[请求失败] ${e.message}`
   } finally {
@@ -155,6 +186,8 @@ onMounted(loadSessions)
 }
 .msg.user .bubble { background: var(--accent); color: #fff; }
 .cursor { animation: blink 1s infinite; }
+.agent-status { color: var(--accent2); font-size: 12px; margin-bottom: 6px; }
+.run-metrics { color: var(--muted); font-size: 11px; margin-top: 8px; }
 @keyframes blink { 50% { opacity: 0; } }
 .citations { margin-top: 8px; }
 .img-citations { margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; }

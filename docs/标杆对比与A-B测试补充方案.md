@@ -1,4 +1,4 @@
-# travel_rag 标杆对比 & 补充代码方案 & A/B 测试详解
+# travel-agent 标杆对比 & 补充代码方案 & A/B 测试详解
 
 > 2026-10-17 ｜ 基于 GitHub 实时检索的同题材（旅游助手 / 旅游 RAG / Agent）项目对比
 > 结论前置：**你的检索链路深度（混合检索+RRF+HyDE+重排+防断崖）超过绝大多数同题材项目——这是你的护城河；你的差距集中在「Agent 自主决策、工具生态、评估与实验体系」三块，其中评估体系是 A/B 测试的前置条件，优先补。**
@@ -25,7 +25,7 @@
 
 ## 二、逐维度差距对比矩阵
 
-| 维度 | 标杆普遍水平 | 你的 travel_rag | 判定 |
+| 维度 | 标杆普遍水平 | 你的 travel-agent | 判定 |
 |---|---|---|---|
 | 检索质量 | 多数单路稠密 RAG（FAISS/Chroma/pgvector） | 稠密+稀疏混合 + HyDE + 联网三路、两级 RRF、重排、防断崖截断 | ✅ **领先** |
 | 多轮记忆 | 多数靠框架 checkpointer 存 checkpoint | SQLite 按 session_id 隔离 + 差异化窗口 + 指代消解 + 澄清落库 | ✅ 持平偏上 |
@@ -142,7 +142,7 @@ prompts/answer_v2.txt  # 实验组
 | 样本量 | 题目覆盖边界情况即可 | 每组 ≥50 个请求再下结论，跑满一周防早期噪声 |
 | 适合 | ✅ 你的现状 | 上线后 |
 
-### 4.4 在你的 travel_rag 上落地（具体到文件）
+### 4.4 在你的 travel-agent 上落地（具体到文件）
 
 ```python
 # experiments/registry.py —— 实验注册
@@ -181,4 +181,4 @@ EXPERIMENTS = {
 2. ✅ Day 3：experiments 框架 + 跑第一个 A/B（断崖阈值三档对比）（P0-2）；
 3. ✅ Day 4~5：Langfuse 接入 + 手写 tool-calling 循环（把联网搜索包成第一个 tool）（P1）；
 4. ⬜ 有余力：receipts 核验、Docker、行程规划输出。
-5. 落地后：README 补「评估与实验」章节 + push GitHub + 简历 travel-rag 加一条 bullet。
+5. 落地后：README 补「评估与实验」章节 + push GitHub + 简历 travel-agent 加一条 bullet。

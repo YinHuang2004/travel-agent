@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""JWT 签发/校验 + FastAPI 鉴权依赖 + CSRF(Origin) 校验（5.5-3 生产级方案）。
+"""JWT 签发/校验、FastAPI 鉴权依赖与 CSRF Origin 校验。
 
 - 令牌：access（2h，HS256）+ refresh（7d，落库可吊销，见 auth_store）；
 - 传输：httpOnly Cookie（浏览器主路径）+ Authorization: Bearer（CLI/评估脚本兼容路径）；
 - 依赖：get_current_user（401 语义）/ require_admin（403 语义）；
 - CSRF：SameSite=Strict 之外，对全部写操作校验 Origin / Sec-Fetch-Site（双保险）；
-- AUTH_ENABLED=False：所有依赖直接放行匿名用户（行为与升级前一致）。
+- AUTH_ENABLED=False：所有依赖直接使用 default 租户的匿名用户。
 """
 import hashlib
 import uuid
@@ -23,9 +23,8 @@ ACCESS_COOKIE = "tr_access"
 REFRESH_COOKIE = "tr_refresh"
 
 
-# ==================== JWT 签发与校验 ====================
-
 def _issue_token(user: Dict, token_type: str, expires_delta: timedelta) -> str:
+    """签发带用户、租户、类型和唯一 jti 的短期或长期 JWT。"""
     now = datetime.utcnow()
     payload = {
         "sub": str(user["id"]),
@@ -41,10 +40,12 @@ def _issue_token(user: Dict, token_type: str, expires_delta: timedelta) -> str:
 
 
 def create_access_token(user: Dict) -> str:
+    """签发仅用于接口鉴权的短期 access token。"""
     return _issue_token(user, "access", timedelta(hours=settings.JWT_ACCESS_EXPIRE_HOURS))
 
 
 def create_refresh_token(user: Dict) -> str:
+    """签发 refresh token 并立即登记指纹，使退出和轮换可以吊销它。"""
     token = _issue_token(user, "refresh", timedelta(days=settings.JWT_REFRESH_EXPIRE_DAYS))
     auth_store.save_refresh_token(token, user["id"], datetime.now() + timedelta(days=settings.JWT_REFRESH_EXPIRE_DAYS))
     return token
@@ -61,8 +62,6 @@ def decode_token(token: str, expected_type: str = "access") -> Optional[Dict]:
         return None
 
 
-# ==================== Cookie 下发与清除 ====================
-
 def set_auth_cookies(response: Response, access: str, refresh: str) -> None:
     """httpOnly Cookie 下发（HttpOnly + SameSite=Strict；Secure 由 COOKIE_SECURE 配置）。
 
@@ -75,16 +74,15 @@ def set_auth_cookies(response: Response, access: str, refresh: str) -> None:
 
 
 def clear_auth_cookies(response: Response) -> None:
+    """按签发时相同的路径删除 access 与 refresh Cookie。"""
     response.delete_cookie(ACCESS_COOKIE, path="/")
     response.delete_cookie(REFRESH_COOKIE, path="/api/auth")
 
 
-# ==================== CSRF（cookie 方案必配） ====================
-
 def check_csrf(request: Request) -> None:
     """写操作 CSRF 校验：Origin（若有）必须同源；Sec-Fetch-Site 不得为 cross-site。
 
-    SameSite=Strict 已拦截绝大多数跨站携带，此处为双保险（对应任务书 5.5-3）。
+    SameSite=Strict 已拦截绝大多数跨站携带，此处再校验浏览器来源作为双保险。
     非浏览器客户端（CLI/curl）通常不带这两个头 → 放行（其鉴权靠 Bearer）。
     """
     if not settings.AUTH_ENABLED:
@@ -98,8 +96,6 @@ def check_csrf(request: Request) -> None:
     if site and site not in ("same-origin", "same-site", "none"):
         raise HTTPException(403, f"CSRF 校验失败：Sec-Fetch-Site={site}")
 
-
-# ==================== FastAPI 依赖 ====================
 
 def _extract_token(request: Request, cookie_name: str) -> Optional[str]:
     """取 token：优先 httpOnly cookie，兼容 Authorization: Bearer（CLI/脚本路径）。"""

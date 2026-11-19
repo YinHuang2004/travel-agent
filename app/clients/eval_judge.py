@@ -17,6 +17,7 @@ from typing import Dict, List, Tuple
 
 from app.core.llm_client import chat_json_detailed
 from app.core.logger import logger
+from app.core.observability import current_trace, run_in_trace
 
 # 评分标准写死在 prompt 里（temperature=0 + JSON 模式保证稳定）
 FAITHFULNESS_PROMPT = """你是 RAG 问答系统的严格评估裁判。请判断【答案】中的关键信息断言是否被【检索证据】支持。
@@ -47,8 +48,9 @@ def judge_faithfulness(answer: str, context_blocks: List[str], runs: int = 2) ->
     prompt = FAITHFULNESS_PROMPT.replace("{context}", context_text).replace("{answer}", answer[:1500])
 
     def _one_run(_: int) -> Tuple[float, str]:
+        """执行一次独立评分；异常转为零分，使批量评测能够继续并暴露失败。"""
         try:
-            raw, _usage = chat_json_detailed(prompt)
+            raw, _usage = chat_json_detailed(prompt, purpose="judge_faithfulness")
             raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
             data = json.loads(raw)
             score = max(0.0, min(1.0, float(data.get("score", 0.0))))
@@ -57,8 +59,10 @@ def judge_faithfulness(answer: str, context_blocks: List[str], runs: int = 2) ->
             logger.warning("judge_faithfulness 单次评分失败：{}", e)
             return 0.0, f"judge_error: {str(e)[:80]}"
 
+    trace = current_trace()
     with ThreadPoolExecutor(max_workers=runs) as pool:
-        results = list(pool.map(_one_run, range(runs)))
+        futures = [pool.submit(run_in_trace, trace, _one_run, i) for i in range(runs)]
+        results = [future.result() for future in futures]
     scores = [r[0] for r in results]
     reasons = [r[1] for r in results]
     avg = sum(scores) / len(scores) if scores else 0.0

@@ -1,14 +1,8 @@
 # -*- coding: utf-8 -*-
-"""FastAPI Web 服务：知识库导入 / SSE 流式问答 / 会话历史管理 / 管理接口 / 认证。
+"""FastAPI Web 服务：导入、SSE 问答、Agent 运行、会话、认证和管理接口。
 
-升级新增（本轮）：
-- 认证路由（/api/auth/*，5.5-3）+ httpOnly Cookie 鉴权 + CSRF(Origin) 校验；
-- 管理接口（/api/admin/*，5.5-1）：文档列表 / 删除文档 / 任务历史；
-- 增量导入（5.5-2）：file_hash 比对，未变更跳过，变更替换，缺失标记；
-- 行程规划 Agent 路由（P1-A）+ itinerary/image_citations SSE 事件；
-- 智能推荐接口（/api/recommend，5.5-4，规则型）。
-所有新能力默认开关关闭（AUTH_ENABLED=0 / 视频+多模态=0），
-关闭状态下行为与升级前一致（Agent 化默认开但 qa 意图走原快路径）。
+可选能力由配置开关控制；普通问答保持固定 RAG 快路径，行程规划才进入 Agent
+循环。所有持久化读写都携带当前用户或租户信息，流式协议由 ``sse_utils`` 统一封装。
 """
 import asyncio
 import json
@@ -26,7 +20,8 @@ from pydantic import BaseModel
 from app.conf.settings import settings, BASE_DIR
 from app.core.llm_client import chat_stream
 from app.core.logger import logger
-from app.utils import history_store, sse_utils, task_utils
+from app.core.observability import trace_scope, trace_span
+from app.utils import agent_run_store, history_store, sse_utils, task_utils
 from app.utils import auth_store, kb_registry
 from app.web.deps import (check_csrf, current_tenant, get_current_user, require_admin)
 from app.web import auth_routes
@@ -42,6 +37,7 @@ async def lifespan(app: FastAPI):
     让第一个问题也能秒级响应。
     """
     def _warmup():
+        """在守护线程预热模型和集合；失败只影响首请求延迟，不阻止服务启动。"""
         try:
             from app.clients.bge_m3_embed import embed_queries
             from app.clients import milvus_store
@@ -54,7 +50,7 @@ async def lifespan(app: FastAPI):
             logger.warning("启动预热失败（首个请求将自行触发加载）：{}", e)
 
     threading.Thread(target=_warmup, daemon=True).start()
-    # ---- 5.5-3：认证开启时播种管理员（.env 配置才生效）----
+    # 仅在显式配置种子账号时创建管理员，避免默认凭据进入生产环境。
     try:
         auth_store.seed_admin()
     except Exception as e:  # noqa: BLE001
@@ -69,17 +65,16 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 app.include_router(auth_routes.router)
 
 
-# ---------- 请求/响应模型 ----------
 class ChatRequest(BaseModel):
     query: str
     session_id: str = ""
+    agent_run_id: str = ""  # 非空时继续同一个已暂停/澄清的 Agent 任务
 
 
 class ImportRequest(BaseModel):
-    rebuild: bool = True  # True=全量重建（升级前行为）；False=增量（只处理新增/变更文件）
+    rebuild: bool = True  # True=全量重建；False=只处理新增或内容变化的文件
 
 
-# ---------- 知识库导入（支持增量，5.5-2） ----------
 def _do_import(task_id: str, rebuild: bool, tenant_id: str) -> None:
     """后台线程执行导入。rebuild=True 全量重建；False=增量（hash 比对，只处理新增/变更）。
 
@@ -172,6 +167,7 @@ def start_import(req: ImportRequest, request: Request,
 
 @app.get("/api/import/{task_id}")
 def import_status(task_id: str):
+    """返回内存中的导入进度；进程重启后的旧任务 ID 会返回 404。"""
     task = task_utils.get_task(task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
@@ -188,10 +184,10 @@ def kb_status():
         return {"chunks": 0}
 
 
-# ---------- 问答（SSE 流式；Agent 任务路由；多租户隔离） ----------
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request,
                user: dict = Depends(get_current_user), tenant: str = Depends(current_tenant)):
+    """建立问答 SSE 流，并在同一请求内完成权限、追踪和会话持久化。"""
     query = req.query.strip()
     if not query:
         raise HTTPException(400, "问题不能为空")
@@ -199,15 +195,77 @@ async def chat(req: ChatRequest, request: Request,
     session_id = req.session_id or history_store.create_session()
 
     async def gen():
-        try:
-            # ---- Agent 任务路由（P1-A 新增）：qa 意图/总开关关闭时返回 None，走原有固定流水线 ----
+        """按 Agent 或固定 RAG 路径逐事件产出响应，并把异常转为 SSE error。"""
+        with trace_scope("web_chat", {"session_id": session_id, "tenant_id": tenant}, persist=True) as run_trace:
+          try:
+            # 只有行程规划进入 Agent；普通问答返回 None 后继续固定 RAG 路径。
             history = history_store.get_history(session_id)
             plan_result = None
+            agent_run_id = ""
             if settings.AGENT_ENABLED:
                 from query_process.nodes.node_planner import route_and_plan
-                plan_result = await asyncio.to_thread(route_and_plan, query, history, tenant)
+                progress_queue: asyncio.Queue = asyncio.Queue()
+                loop = asyncio.get_running_loop()
+                owner_id = str(user["id"])
+                resume_checkpoint = {}
+                if req.agent_run_id:
+                    existing = agent_run_store.get_run(req.agent_run_id, tenant, owner_id)
+                    if not existing:
+                        raise ValueError("要继续的 Agent 任务不存在或无权访问")
+                    agent_run_id = req.agent_run_id
+                    resume_checkpoint = existing.get("checkpoint") or {}
+                    agent_run_store.update_run(agent_run_id, status="running")
+                else:
+                    agent_run_id = agent_run_store.create_run(session_id, tenant, owner_id, query)
+                yield sse_utils.event_status({
+                    "event": "run_created", "run_id": agent_run_id, "message": "Agent 任务已创建，可随时取消或恢复",
+                })
 
-            if plan_result is not None:
+                def on_progress(event: dict) -> None:
+                    """从 Agent 工作线程线程安全地投递阶段事件到异步生成器。"""
+                    event["run_id"] = agent_run_id
+                    loop.call_soon_threadsafe(progress_queue.put_nowait, event)
+
+                def on_checkpoint(data: dict) -> None:
+                    """在每轮工具调用后保存可恢复状态。"""
+                    agent_run_store.update_run(agent_run_id, checkpoint=data)
+
+                with trace_span("agent_route"):
+                    plan_task = asyncio.create_task(
+                        asyncio.to_thread(
+                            route_and_plan, query, history, tenant, on_progress, on_checkpoint,
+                            lambda: agent_run_store.should_cancel(agent_run_id), resume_checkpoint,
+                        )
+                    )
+                    while not plan_task.done():
+                        try:
+                            progress_event = await asyncio.wait_for(progress_queue.get(), timeout=0.1)
+                            yield sse_utils.event_status(progress_event)
+                        except asyncio.TimeoutError:
+                            pass
+                    plan_result = await plan_task
+                    while not progress_queue.empty():
+                        yield sse_utils.event_status(progress_queue.get_nowait())
+                if plan_result:
+                    status = {
+                        "clarify": "awaiting_input", "plan": "completed",
+                        "fallback": "fallback", "cancelled": "cancelled",
+                    }.get(plan_result.get("mode"), "failed")
+                    if plan_result.get("mode") == "clarify":
+                        checkpoint_data = {
+                            "intent": plan_result.get("intent", {}),
+                            "missing_fields": plan_result.get("missing_fields", []),
+                        }
+                        agent_run_store.update_run(agent_run_id, status=status,
+                                                   checkpoint=checkpoint_data, result=plan_result)
+                    else:
+                        # fallback/cancelled 保留工具回合写入的完整 checkpoint，供恢复使用。
+                        agent_run_store.update_run(agent_run_id, status=status, result=plan_result)
+                elif agent_run_id:
+                    # 普通 QA 不属于 Agent 规划任务，避免运行记录永久停留在 running。
+                    agent_run_store.update_run(agent_run_id, status="not_applicable", result={"mode": "qa"})
+
+            if plan_result is not None and plan_result.get("mode") != "fallback":
                 # ---- Agent 规划路径：citations + 行程JSON + 分块推送答案（前端协议不变）----
                 history_store.add_message(session_id, "user", query, user_id=user["id"], tenant_id=tenant)
                 yield sse_utils.event_start(session_id, query, query)
@@ -221,11 +279,21 @@ async def chat(req: ChatRequest, request: Request,
                 history_store.add_message(session_id, "assistant", text,
                                           json.dumps(plan_result.get("citations", []), ensure_ascii=False),
                                           user_id=user["id"], tenant_id=tenant)
+                metrics = {**plan_result.get("metrics", {}), "mode": plan_result.get("mode"),
+                           "agent_run_id": agent_run_id,
+                           "trace": run_trace.summary()}
+                yield sse_utils.event_metrics(metrics)
                 yield sse_utils.event_done(session_id)
                 return
+            if plan_result and plan_result.get("mode") == "fallback":
+                yield sse_utils.event_status({
+                    "event": "agent_fallback", "message": "Agent 未收敛，继续使用固定 RAG 链路",
+                    "reason": plan_result.get("fallback_reason", "unknown"),
+                })
 
             # 1. 检索前半程（LangGraph：改写->确认->三路召回->RRF->重排）——原有固定流水线
-            state = await asyncio.to_thread(run_retrieval, query, session_id, history, tenant)
+            with trace_span("rag_retrieval"):
+                state = await asyncio.to_thread(run_retrieval, query, session_id, history, tenant)
             history_store.add_message(session_id, "user", query, user_id=user["id"], tenant_id=tenant)
 
             # 1.5 澄清追问短路：主体确认"有候选但未确信"，直接返回反问话术（对齐原版交互闭环）
@@ -235,26 +303,31 @@ async def chat(req: ChatRequest, request: Request,
                                           user_id=user["id"], tenant_id=tenant)
                 yield sse_utils.event_start(session_id, query, state.get("rewritten_query", query))
                 yield sse_utils.event_token(clarify)
+                yield sse_utils.event_metrics({"mode": "clarify", "trace": run_trace.summary()})
                 yield sse_utils.event_done(session_id)
                 return
 
             yield sse_utils.event_start(session_id, query, state.get("rewritten_query", query))
             yield sse_utils.event_citations(state.get("citations", []))
-            # 5.5-6 多模态：命中图片类 chunk 时推送图片引用
+            # 图片引用使用独立事件，避免改变普通 citations 的前端契约。
             if state.get("image_citations"):
                 yield sse_utils.event_image_citations(state["image_citations"])
 
             # 2. 流式生成答案
             messages = build_answer_messages(query, state.get("context", []), state.get("history", []))
             answer_parts = []
-            async for token in chat_stream(messages):
+            async for token in chat_stream(messages, purpose="answer"):
                 answer_parts.append(token)
                 yield sse_utils.event_token(token)
             history_store.add_message(session_id, "assistant", "".join(answer_parts),
                                       json.dumps(state.get("citations", []), ensure_ascii=False),
                                       user_id=user["id"], tenant_id=tenant)
+            fallback_metrics = plan_result.get("metrics", {}) if plan_result else {}
+            if agent_run_id:
+                fallback_metrics["agent_run_id"] = agent_run_id
+            yield sse_utils.event_metrics({**fallback_metrics, "mode": "rag", "trace": run_trace.summary()})
             yield sse_utils.event_done(session_id)
-        except Exception as e:  # noqa: BLE001
+          except Exception as e:  # noqa: BLE001
             logger.error("问答链路异常：{}", e)
             yield sse_utils.event_error(f"服务内部错误：{e}")
 
@@ -262,9 +335,29 @@ async def chat(req: ChatRequest, request: Request,
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-# ---------- 会话历史（行级权限：只能看/删自己的） ----------
+@app.get("/api/agent/runs/{run_id}")
+def agent_run_status(run_id: str, user: dict = Depends(get_current_user),
+                     tenant: str = Depends(current_tenant)):
+    """查询当前用户所属的 Agent 运行；跨租户或跨用户统一返回 404。"""
+    run = agent_run_store.get_run(run_id, tenant, str(user["id"]))
+    if not run:
+        raise HTTPException(404, "Agent 任务不存在或无权访问")
+    return run
+
+
+@app.post("/api/agent/runs/{run_id}/cancel")
+def cancel_agent_run(run_id: str, request: Request, user: dict = Depends(get_current_user),
+                     tenant: str = Depends(current_tenant)):
+    """请求协作式取消运行；Agent 会在下一个安全轮次边界停止。"""
+    check_csrf(request)
+    if not agent_run_store.request_cancel(run_id, tenant, str(user["id"])):
+        raise HTTPException(409, "任务不存在、无权访问或已经结束")
+    return {"ok": True, "run_id": run_id, "status": "cancel_requested"}
+
+
 @app.get("/api/sessions")
 def sessions(user: dict = Depends(get_current_user), tenant: str = Depends(current_tenant)):
+    """列出当前用户在当前租户中的会话。"""
     uid = user["id"] if settings.AUTH_ENABLED else None
     return history_store.list_sessions(tenant_id=tenant, user_id=uid)
 
@@ -272,6 +365,7 @@ def sessions(user: dict = Depends(get_current_user), tenant: str = Depends(curre
 @app.get("/api/sessions/{session_id}/history")
 def session_history(session_id: str, user: dict = Depends(get_current_user),
                     tenant: str = Depends(current_tenant)):
+    """读取会话完整历史，并在启用认证时约束到当前所有者。"""
     uid = user["id"] if settings.AUTH_ENABLED else None
     return history_store.get_history(session_id, limit=100, user_id=uid, tenant_id=tenant)
 
@@ -279,6 +373,7 @@ def session_history(session_id: str, user: dict = Depends(get_current_user),
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str, request: Request, user: dict = Depends(get_current_user),
                    tenant: str = Depends(current_tenant)):
+    """删除所属会话；归属校验失败时拒绝而不是泄露会话内容。"""
     check_csrf(request)
     uid = user["id"] if settings.AUTH_ENABLED else None
     ok = history_store.delete_session(session_id, tenant_id=tenant, user_id=uid)
@@ -287,7 +382,6 @@ def delete_session(session_id: str, request: Request, user: dict = Depends(get_c
     return {"ok": True}
 
 
-# ---------- 智能推荐（5.5-4，规则型轻量推荐，非协同过滤） ----------
 @app.get("/api/recommend")
 def recommend(session_id: str = "", user: dict = Depends(get_current_user),
               tenant: str = Depends(current_tenant)):
@@ -329,7 +423,6 @@ def recommend(session_id: str = "", user: dict = Depends(get_current_user),
     return {"cities": cities, "items": items, "note": "规则型推荐（城市过滤+类别聚合），非协同过滤"}
 
 
-# ---------- 管理接口（5.5-1，RBAC：仅 admin；行级：仅本租户文档） ----------
 @app.get("/api/admin/kb/docs")
 def admin_kb_docs(user: dict = Depends(require_admin), tenant: str = Depends(current_tenant)):
     """知识库文档列表：file_title / 切片数 / 更新时间 / 状态（active|missing）。"""

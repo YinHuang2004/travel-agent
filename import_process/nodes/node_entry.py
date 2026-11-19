@@ -28,6 +28,7 @@ CITY_SUFFIXES = ["景点推荐", "线路推荐", "美食推荐", "住宿推荐",
 
 
 def guess_city(file_title: str) -> str:
+    """从规范文档名剥离业务后缀；无法匹配时保留文件主名。"""
     stem = os.path.splitext(file_title)[0]
     for suffix in CITY_SUFFIXES:
         if stem.endswith(suffix):
@@ -50,8 +51,7 @@ def guess_city_loose(stem: str) -> str:
 def load_documents(tenant_id: str = "default", only_paths: list = None) -> List[dict]:
     """任务分发（对应原版入口节点）：.md 直读；.pdf 走 MinerU 结构化解析转 Markdown。
 
-    升级新增（5.5-2/3/5/6）：
-    - tenant_id：多租户目录隔离（default = data/docs 根目录，行为与升级前一致；
+    - tenant_id：多租户目录隔离（default = data/docs 根目录；
       其他租户 = data/docs/{tenant_id}/ 下的同名分类结构）；
     - only_paths：增量导入时只加载指定文件（新增/变更），实现跳过未变更文档；
     - raw_bytes / file_hash：为增量比对提供内容指纹；
@@ -97,7 +97,7 @@ def load_documents(tenant_id: str = "default", only_paths: list = None) -> List[
                 "tenant_id": tenant_id,
             })
 
-    # ---- 5.5-5 视频字幕/讲稿样本（机制完整；无真实数据时用测试样例）----
+    # 视频样本单独扫描，避免把字幕误当作普通分类文档。
     if settings.VIDEO_RETRIEVAL_ENABLED:
         video_dir = os.path.join(base_dir, "video_samples")
         if os.path.isdir(video_dir):
@@ -121,7 +121,7 @@ def load_documents(tenant_id: str = "default", only_paths: list = None) -> List[
                 })
                 logger.info("发现视频字幕/讲稿：{}", name)
 
-    # ---- 5.5-6 图片样本（复用 qwen-vl-plus 语义化；描述文本参与检索，URL 入 metadata）----
+    # 图片样本在后续节点生成语义描述，原始字节用于增量变更检测。
     if settings.MULTIMODAL_ENABLED:
         img_dir = os.path.join(base_dir, "image_samples")
         if os.path.isdir(img_dir):

@@ -10,6 +10,7 @@ from query_process.state import QueryState
 
 
 def rrf_fusion(state: QueryState) -> dict:
+    """按文档 ID 去重三路结果并累加倒数排名分，输出有限精排候选集。"""
     k = settings.RRF_K
     route_scores: dict[str, float] = {}   # chunk_id -> rrf 分
     route_hits: dict[str, int] = {}       # chunk_id -> 命中路线数

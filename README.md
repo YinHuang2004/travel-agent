@@ -1,4 +1,4 @@
-# 智游智库 TravelRAG —— 基于 RAG 的旅游知识库智能问答系统
+# 智游智库 TravelAgent —— 基于 RAG 的旅游知识库智能问答系统
 
 > 尚硅谷大模型项目实战《掌柜智库》旅游行业实战版。面向旅游场景（景点攻略 / 线路推荐 / 酒店信息 / 美食推荐 / 交通指南）的企业级 RAG 问答系统：**Milvus 混合检索（BGE-M3 稠密+稀疏）+ 多路召回 + RRF 融合 + 重排序 + 流式输出**。
 
@@ -35,7 +35,8 @@ rewrite(意图改写+目的地提取, 多轮)
    → confirm(主体确认: item_name 混合检索, 确认/候选两级)
       → ① hybrid   Milvus 混合检索: BGE-M3 稠密路 + 稀疏路 → RRFRanker 服务端融合, city 过滤=范围检索
       → ② hyde     HyDE 假设性文档检索（LLM 写假设答案 → 再编码 → 混合检索）
-   → rrf(跨路 RRF 融合, 同源去重) → rerank(bge-reranker-v2-m3 精排 + 防断崖截断 Top-K) → build_context
+      → ③ web      百炼 WebSearch MCP 联网搜索（第三路）
+   → rrf(三路并行扇出/汇聚, 跨路 RRF 融合, 同源去重) → rerank(bge-reranker-v2-m3 精排 + 防断崖截断 Top-K) → build_context
    → Web 层 qwen-flash 流式生成 → SSE 逐字输出 + 引用来源
 ```
 
@@ -44,7 +45,7 @@ rewrite(意图改写+目的地提取, 多轮)
 ## 三、目录结构与文件职责
 
 ```
-travel_rag/
+travel-agent/
 ├── .env                       # 全部密钥与配置（不入库）
 ├── pyproject.toml             # uv 依赖清单（清华镜像）
 ├── data/
@@ -86,7 +87,7 @@ travel_rag/
 │       └── node_import_milvus.py      # BGE-M3 向量化 + Milvus 双集合入库
 ├── query_process/             # ── 检索问答流水线（LangGraph）──
 │   ├── state.py               #   QueryState 定义
-│   ├── graph.py               #   图编排（两路扇出/汇聚）+ run_retrieval 入口
+│   ├── graph.py               #   图编排（三路并行扇出/汇聚: hybrid‖hyde‖web）+ run_retrieval 入口
 │   └── nodes/
 │       ├── node_query_rewrite.py  # 多轮意图改写（LLM 失败时枚举规则兜底）
 │       ├── node_item_confirm.py   # 主体确认（四级阈值+澄清追问，混合检索）
@@ -175,15 +176,17 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 - A/B 框架 `experiments/`（registry/runner/report：单变量/矩阵对比/回归门禁 5%）；
 - 实验结论（真实数据）：① answer prompt 约束式优于自由式（自由式拒答 0.667→0，维持 v1）；② 防断崖阈值三档无显著差异（维持 0.55）；③ 改写窗口 6vs8：A/B 均 30 题完整（qwen3.7-plus 同模型）——消解正确率 1.0 持平、B 忠实度降 5.6% 触发门禁，**维持 6 条**；实验②C 已补跑完整 30 题（plus 口径参考），三组实验全部完成。
 - 新模型基线 baseline_v2（qwen3.7-plus→当前 qwen-max，2026-10-19/20）：Faithfulness 0.975、拒答 1.0、Recall@5 0.9167（与 flash 一致）、引用准确率 0.6435，代价 P50 33.5s（慢 5 倍）——生成质量换时延。
-- 复现：`uv run python scripts/run_eval.py --name baseline` → `uv run python -m experiments.runner --exp <名>` → `uv run python -m experiments.report --exp <名>`
+- 复现：`uv run python scripts/run_eval.py --name baseline --repeat 3`。结果记录 Git commit、数据集/Prompt SHA256、模型、温度、环境和 95% 置信区间；Token 覆盖 rewrite/HyDE/answer/judge 并按用途拆分。
 
 ### 8.2 Agent 化（planner + function calling 循环 + 复核）
 
 - `query_process/nodes/node_planner.py`：正则快速意图分类（规划/问答），qa 走原快路径零延迟；
-- Agent 验证（2026-10-19，qwen3.7-plus）：9/9 全过、零降级——真实轨迹：search_kb×3 → web_search×2+get_weather → plan_itinerary → 复核拦截"三星堆/成都博物馆路线倒错"→ 重算后 pass。
+- `tests/agent_verify.sh` 是单个完整规划任务的 9 项链路断言，不再表述成“9 个 Agent 任务成功”。多任务成功率使用 `data/eval/agent_eval_set.jsonl`（6 个完整规划 + 6 个缺槽澄清）和 `uv run python scripts/run_agent_eval.py --name baseline --repeat 3` 量化。
 - 工具池：search_kb（复用检索链）/ web_search（手写 MCP）/ get_weather（**真实 Open-Meteo API**，5日预报无需key）/ plan_itinerary（结构化行程 JSON）；
-- 手写 while 循环最多 4 轮，超限/失败/异常一律无感降级回固定流水线；
-- `node_review.py` 复核：行程地点证据覆盖率（程序化）+ LLM 合理性检查，不合格带 issues 重算一次。
+- 每次运行使用请求级工具上下文，tenant/citations/evidence 不再是模块全局变量；并发 Agent 不会串请求或串租户。
+- 规划前确定性检查出发地、目的地、日期、天数、成人/儿童/老人、总预算/币种；缺槽进入可恢复澄清，不再默认成都。
+- 运行状态和检查点落 SQLite（`data/agent_runs.db`），SSE 实时发送轮次/工具进度和完整 Token 分类账；支持查询、继续和 `POST /api/agent/runs/{run_id}/cancel` 中途取消。
+- 手写 while 循环最多 4 轮，超限/失败/超时显式记录降级；`node_review.py` 确定性检查天数、时间顺序、预算与证据覆盖，LLM 结合约束和证据复核，调用失败时 fail-closed。
 
 ### 8.3 需求扩展六项（尚硅谷需求说明第 6 节）
 
@@ -198,9 +201,9 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 
 ### 8.4 其他
 
-- pytest：`uv run pytest tests/ -v`（RRF 去重 / 防断崖截断【打桩】/ history 并发，5 用例）；
+- pytest：`uv run pytest tests/ -v`（真实图三路可达与 join、RRF、Agent 并发租户隔离、槽位、复核 fail-closed、运行状态权限、history 并发等）；
 - Docker：`Dockerfile` + `docker-compose.yml`（uv 薄镜像，模型与数据 volume 外置）；
 - 冒烟：`bash tests/smoke.sh`（鉴权 401/403/Cookie/CSRF/旋转吊销、增量幂等/变更/缺失/删除、视频/图片命中、Agent 降级、双租户隔离）；
 - 新依赖：pyjwt / bcrypt（passlib 与 bcrypt5 不兼容弃用）/ pytest(dev) / milvus-lite / FlagEmbedding（显式声明，防 uv 重解析裁剪 extras）。
 
-> ⚠️ 环境坑记录：`uv add` 会触发重解析——曾把 pymilvus 升到 3.0.2 导致 extras（milvus-lite/FlagEmbedding）被裁。已钉 `pymilvus[model]~=2.5.0` 并显式声明 milvus-lite 与 FlagEmbedding。
+> ⚠️ 当前依赖口径：`pymilvus[model]>=3.0,<3.1`，并显式声明 `milvus-lite>=3.2.2` 与 `flagembedding>=1.4.2`；README 与 `pyproject.toml` 保持一致。

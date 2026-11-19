@@ -20,6 +20,7 @@ POLL_TIMEOUT = 600     # 最长等待（秒）
 
 
 def _headers() -> dict:
+    """构造 MinerU 控制面请求头；预签名文件上传不使用此鉴权头。"""
     return {"Authorization": f"Bearer {settings.MINERU_API_KEY}", "Content-Type": "application/json"}
 
 

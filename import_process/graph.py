@@ -27,8 +27,8 @@ def node_entry(state: ImportState) -> dict:
 def node_split_and_recognize(state: ImportState) -> dict:
     """逐文档：切片 -> 主体识别。单文档失败记录后跳过（鲁棒性：导入失败不影响服务可用）。
 
-    升级新增：video/image 两类文档走规则化元数据 + 专用切片（不走 LLM 主体识别）；
-    每个切片补齐 tenant_id / file_hash / updated_at / chunk_type（5.5-2/3/5/6）。
+    video/image 两类文档走规则化元数据与专用切片，不调用文本主体识别；
+    每个切片统一补齐租户、内容指纹、更新时间和内容类型字段。
     """
     from datetime import datetime
 
@@ -90,6 +90,7 @@ def node_split_and_recognize(state: ImportState) -> dict:
 
 
 def node_store(state: ImportState) -> dict:
+    """过滤失败文档，并在变更文件删除旧数据后批量向量化入库。"""
     docs = [d for d in state["docs"] if d["file_title"] not in {f["file"] for f in state["failed_files"]}]
     # 增量替换：变更文件先删旧切片再插入新切片（幂等，不产生重复）
     replace_titles = state.get("replace_titles") or []
@@ -99,6 +100,7 @@ def node_store(state: ImportState) -> dict:
 
 
 def build_graph():
+    """编译导入图；节点保持线性顺序以确保图片处理先于文本切片。"""
     g = StateGraph(ImportState)
     g.add_node("entry", node_entry)
     g.add_node("md_img", node_md_img)

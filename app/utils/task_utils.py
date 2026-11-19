@@ -10,6 +10,7 @@ _lock = threading.Lock()
 
 
 def create_task(total_files: int) -> str:
+    """建立内存导入任务并返回短 ID；任务状态仅在当前服务进程内有效。"""
     task_id = f"import_{uuid.uuid4().hex[:8]}"
     with _lock:
         _tasks[task_id] = {
@@ -27,6 +28,7 @@ def create_task(total_files: int) -> str:
 
 
 def update_task(task_id: str, **kwargs) -> None:
+    """原子合并任务字段；未知任务静默忽略以容忍后台线程晚到更新。"""
     with _lock:
         task = _tasks.get(task_id)
         if task is None:
@@ -35,6 +37,7 @@ def update_task(task_id: str, **kwargs) -> None:
 
 
 def mark_file_done(task_id: str, file_name: str, chunks: int) -> None:
+    """记录单文件成功及新增切片数，不改变任务最终状态。"""
     with _lock:
         task = _tasks.get(task_id)
         if task is None:
@@ -45,6 +48,7 @@ def mark_file_done(task_id: str, file_name: str, chunks: int) -> None:
 
 
 def mark_file_error(task_id: str, file_name: str, err: str) -> None:
+    """记录截断后的单文件错误，允许批量导入继续处理其余文件。"""
     with _lock:
         task = _tasks.get(task_id)
         if task is None:
@@ -53,6 +57,7 @@ def mark_file_error(task_id: str, file_name: str, err: str) -> None:
 
 
 def finish_task(task_id: str, status: str) -> None:
+    """写入任务终态与完成时间。"""
     with _lock:
         task = _tasks.get(task_id)
         if task is None:
@@ -62,11 +67,13 @@ def finish_task(task_id: str, status: str) -> None:
 
 
 def get_task(task_id: str) -> Optional[Dict]:
+    """返回任务快照，避免调用方直接修改共享字典。"""
     with _lock:
         task = _tasks.get(task_id)
         return dict(task) if task else None
 
 
 def list_tasks() -> List[Dict]:
+    """返回所有任务的浅拷贝快照，供管理接口展示。"""
     with _lock:
         return [dict(t) for t in _tasks.values()]

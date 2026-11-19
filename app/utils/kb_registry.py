@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""知识库文件登记表（SQLite）：增量更新的核心数据结构（5.5-2）。
+"""知识库文件登记表（SQLite）：增量更新的事实来源。
 
 - kb_files：file_title 唯一键 → file_hash(sha256) / updated_at / chunk_count / path / tenant_id / status；
 - 增量导入逻辑：hash 相同 → 跳过；hash 变化或新文件 → 重新解析入库并替换旧切片；
@@ -20,6 +20,7 @@ _conn: Optional[sqlite3.Connection] = None
 
 
 def _get_conn() -> sqlite3.Connection:
+    """延迟初始化知识文件登记表；登记表是增量导入状态的事实来源。"""
     global _conn
     if _conn is None:
         _conn = sqlite3.connect(settings.KB_REGISTRY_DB_PATH, check_same_thread=False)
@@ -44,6 +45,7 @@ def file_hash_of(content: bytes) -> str:
 
 
 def get_file(file_title: str, tenant_id: str = "default") -> Optional[Dict]:
+    """读取指定租户的文件指纹与导入状态，未登记时返回 ``None``。"""
     with _lock:
         row = _get_conn().execute(
             "SELECT file_title, tenant_id, file_hash, path, chunk_count, status, updated_at "
@@ -56,6 +58,7 @@ def get_file(file_title: str, tenant_id: str = "default") -> Optional[Dict]:
 
 
 def upsert_file(file_title: str, tenant_id: str, file_hash: str, path: str, chunk_count: int) -> None:
+    """在导入成功后登记或更新文件，并把曾缺失的记录恢复为活动状态。"""
     from datetime import datetime
     with _lock:
         _get_conn().execute(
@@ -70,12 +73,14 @@ def upsert_file(file_title: str, tenant_id: str, file_hash: str, path: str, chun
 
 
 def delete_file(file_title: str, tenant_id: str = "default") -> None:
+    """删除租户内的登记记录；向量数据删除由上层显式协调。"""
     with _lock:
         _get_conn().execute("DELETE FROM kb_files WHERE file_title=? AND tenant_id=?", (file_title, tenant_id))
         _get_conn().commit()
 
 
 def list_files(tenant_id: str = "default") -> List[Dict]:
+    """按更新时间倒序列出租户文件，并仅暴露便于展示的短哈希。"""
     with _lock:
         rows = _get_conn().execute(
             "SELECT file_title, file_hash, path, chunk_count, status, updated_at "
@@ -86,6 +91,7 @@ def list_files(tenant_id: str = "default") -> List[Dict]:
 
 
 def mark_missing(file_title: str, tenant_id: str = "default") -> None:
+    """标记源文件已消失，保留记录等待管理员确认是否删除向量。"""
     with _lock:
         _get_conn().execute(
             "UPDATE kb_files SET status='missing' WHERE file_title=? AND tenant_id=?", (file_title, tenant_id))
@@ -93,6 +99,7 @@ def mark_missing(file_title: str, tenant_id: str = "default") -> None:
 
 
 def list_missing(tenant_id: str = "default") -> List[Dict]:
+    """返回租户内待人工处理的缺失文件。"""
     return [f for f in list_files(tenant_id) if f["status"] == "missing"]
 
 

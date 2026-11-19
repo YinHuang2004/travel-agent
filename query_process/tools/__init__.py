@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """Agent 工具注册表：OpenAI function calling schema + 本地执行器。
 
-工具清单（与升级方案 5.4 对齐）：
+工具清单：
 - search_kb      : 复用现有检索链（改写→确认→三路召回→RRF→重排）查知识库；
 - web_search     : 复用 node_web_search 的手写 MCP 客户端（百炼联网搜索）；
-- get_weather    : 天气工具（当前为演示态 mock，未接真实天气 API，文档如实说明）；
-- plan_itinerary : 行程规划工具，基于已收集资料合成结构化行程 JSON（见 5.5-4 schema）。
+- get_weather    : 通过 Open-Meteo 查询城市未来五天天气；
+- plan_itinerary : 基于已收集资料合成结构化行程 JSON。
 
 设计要点：
 - execute_tool(name, arguments) -> str：统一入口，工具内部异常自己兜底返回错误文本，
@@ -13,6 +13,8 @@
 - search_kb 返回带 [文件|城市] 标注的证据文本，供规划引用与 citations 收集。
 """
 import json
+import threading
+from dataclasses import dataclass, field
 from typing import Dict, List
 
 from app.conf.settings import settings
@@ -74,49 +76,84 @@ TOOLS_SCHEMA: List[dict] = [
                     "city": {"type": "string", "description": "目的城市"},
                     "days": {"type": "integer", "description": "行程天数"},
                     "preferences": {"type": "string", "description": "用户偏好，如：亲子、美食"},
+                    "origin": {"type": "string", "description": "出发地"},
+                    "start_date": {"type": "string", "description": "出发日期"},
+                    "travelers": {"type": "string", "description": "成人/儿童/老人数量"},
+                    "budget": {"type": "number", "description": "总预算数值"},
+                    "currency": {"type": "string", "description": "预算币种，如 CNY"},
+                    "transport_preference": {"type": "string", "description": "交通偏好"},
+                    "hotel_level": {"type": "string", "description": "酒店档次"},
+                    "hard_constraints": {"type": "string", "description": "饮食、无障碍等硬约束"},
                 },
-                "required": ["city", "days"],
+                "required": ["city", "days", "origin", "start_date", "travelers", "budget", "currency"],
             },
         },
     },
 ]
 
-# 收集 search_kb 命中的引用（planner 循环里读取，最终转 citations）
-_last_kb_citations: List[dict] = []
-# 收集全部工具结果文本（复核节点的"证据池"）
-_last_evidence: List[str] = []
-# 当前租户（Agent 工具链的租户隔离：search_kb 检索带 tenant 过滤）
-_current_tenant: str = "default"
+@dataclass
+class AgentToolContext:
+    """单次 Agent 运行的工具上下文。
+
+    该对象由 planner 在请求开始时创建，并显式传给每次工具调用。引用、证据和
+    tenant_id 不再保存在模块级全局变量中，因此两个线程并发规划时不会互相清空
+    状态或跨租户检索。锁用于兼容同一轮模型并行返回多个 tool_call 的执行方式。
+    """
+
+    tenant_id: str = "default"
+    kb_citations: List[dict] = field(default_factory=list)
+    evidence: List[str] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    def add_citations(self, rows: List[dict]) -> None:
+        """在锁内追加去重后的知识库引用，防止同轮并行工具互相覆盖。"""
+        with self.lock:
+            for row in rows:
+                if row not in self.kb_citations:
+                    self.kb_citations.append(row)
+
+    def add_evidence(self, text: str) -> None:
+        """追加供规划器和复核器使用的证据文本。"""
+        with self.lock:
+            self.evidence.append(text)
+
+    def get_citations(self) -> List[dict]:
+        """返回引用快照，避免调用方修改请求内共享列表。"""
+        with self.lock:
+            return list(self.kb_citations)
+
+    def get_evidence(self) -> List[str]:
+        """返回证据快照，供检查点持久化和行程合成使用。"""
+        with self.lock:
+            return list(self.evidence)
 
 
-def set_tenant(tenant_id: str) -> None:
-    """Agent 任务开始前设置租户（search_kb 检索按租户过滤）。"""
-    global _current_tenant
-    _current_tenant = tenant_id or "default"
+def create_tool_context(tenant_id: str = "default", citations: List[dict] | None = None,
+                        evidence: List[str] | None = None) -> AgentToolContext:
+    """为单次 Agent 运行建立请求局部状态，并可从检查点恢复已有证据。"""
+    return AgentToolContext(tenant_id=tenant_id or "default",
+                            kb_citations=list(citations or []), evidence=list(evidence or []))
 
 
-def _tool_search_kb(query: str) -> str:
+def _tool_search_kb(query: str, context: AgentToolContext) -> str:
     """复用现有检索链查知识库（Agent 的核心工具）。"""
     from query_process.graph import run_retrieval
 
-    state = run_retrieval(query, session_id="agent-tool", tenant_id=_current_tenant)
+    state = run_retrieval(query, session_id="agent-tool", tenant_id=context.tenant_id)
     if state.get("clarify_question"):
         return f"知识库无法确定目的地：{state['clarify_question']}（请换更明确的查询词）"
-    context = state.get("context", [])
-    if not context:
+    chunks = state.get("context", [])
+    if not chunks:
         return "知识库未命中相关内容。"
-    global _last_kb_citations
-    for c in state.get("citations", []):
-        if c not in _last_kb_citations:
-            _last_kb_citations.append(c)
+    context.add_citations(state.get("citations", []))
     parts = [f"（证据{i + 1}）[{c['metadata'].get('file_title', '')}|{c['metadata'].get('city', '')}]\n{c['content']}"
-             for i, c in enumerate(context)]
+             for i, c in enumerate(chunks)]
     text = "\n\n".join(parts)
-    _last_evidence.append(f"[search_kb:{query}]\n{text[:2000]}")
+    context.add_evidence(f"[search_kb:{query}]\n{text[:2000]}")
     return text[:3000]
 
 
-def _tool_web_search(query: str) -> str:
+def _tool_web_search(query: str, context: AgentToolContext) -> str:
     """联网搜索（复用手写 MCP 客户端的底层函数）。"""
     from query_process.nodes.node_web_search import _call_web_search
 
@@ -127,7 +164,7 @@ def _tool_web_search(query: str) -> str:
     if not docs:
         return "联网搜索无结果。"
     text = "\n".join(f"- {d['title']}（{d['url']}）：{d['snippet'][:150]}" for d in docs)
-    _last_evidence.append(f"[web_search:{query}]\n{text[:1500]}")
+    context.add_evidence(f"[web_search:{query}]\n{text[:1500]}")
     return text[:2500]
 
 
@@ -140,7 +177,7 @@ _WMO_CODE = {
 }
 
 
-def _tool_get_weather(city: str, date_hint: str = "") -> str:
+def _tool_get_weather(city: str, date_hint: str, context: AgentToolContext) -> str:
     """真实天气查询（Open-Meteo 免费开放 API，无需 key）：地理编码 → 5 日预报。
 
     接入的是真实数据源，不再是演示态 mock；API 失败时返回错误文本由模型自行
@@ -169,7 +206,7 @@ def _tool_get_weather(city: str, date_hint: str = "") -> str:
             tmin = (daily.get("temperature_2m_min") or [])[i]
             lines.append(f"- {d}：{code}，{tmin}~{tmax}℃")
         text = "\n".join(lines)
-        _last_evidence.append(f"[get_weather:{city}] {text[:300]}")
+        context.add_evidence(f"[get_weather:{city}] {text[:300]}")
         return text
     except Exception as e:  # noqa: BLE001 —— 工具失败返回错误文本，循环继续
         return f"天气查询失败（Open-Meteo）：{str(e)[:120]}"
@@ -178,41 +215,57 @@ def _tool_get_weather(city: str, date_hint: str = "") -> str:
 _PLAN_PROMPT = """你是资深旅游行程规划师。请严格基于【参考资料】为用户生成行程，不要编造资料中没有的景点/餐厅/价格。
 
 只输出 JSON（不要输出任何其他内容），schema：
-{"days": [{"day": 1, "date_plan": "第1天主题", "time_slots": [{"time": "09:00", "place": "地点", "activity": "做什么", "transport": "怎么去", "budget": "预算参考", "food_tips": "餐饮建议"}], "hotel": "当晚住宿建议"}]}
+{"days": [{"day": 1, "date": "YYYY-MM-DD", "date_plan": "第1天主题", "time_slots": [{"time": "09:00", "place": "地点", "activity": "做什么", "transport": "怎么去", "duration_minutes": 120, "estimated_cost": 100, "budget": "预算说明", "food_tips": "餐饮建议", "evidence_refs": [1]}], "hotel": "当晚住宿建议", "hotel_cost": 300}], "budget_summary": {"transport": 0, "tickets": 0, "food": 0, "hotel": 0, "total": 0, "currency": "CNY"}, "unverified_items": []}
 
-要求：{days}天；每天 3~5 个 time_slot；place/activity/budget 必须来自参考资料；资料不足的项目写"资料未提及"。
+要求：{days}天；每天 3~5 个 time_slot；place/activity/budget 必须来自参考资料；每个地点用 evidence_refs 指向证据编号；预算合计不得超过总预算；资料不足或营业时间/路程无法验证的项目必须写入 unverified_items，不得假装已验证。
 
 【参考资料】
 {evidence}
 
 【规划需求】
-城市：{city}；天数：{days} 天；偏好：{preferences}
+出发地：{origin}；城市：{city}；日期：{start_date}；天数：{days} 天；出行人：{travelers}；总预算：{budget} {currency}；交通偏好：{transport_preference}；酒店档次：{hotel_level}；偏好：{preferences}；硬约束：{hard_constraints}
 """
 
 
-def _tool_plan_itinerary(city: str, days: int, preferences: str = "") -> str:
+def _tool_plan_itinerary(city: str, days: int, preferences: str, context: AgentToolContext,
+                         origin: str = "", start_date: str = "", travelers: str = "",
+                         budget: float = 0, currency: str = "CNY",
+                         transport_preference: str = "", hotel_level: str = "",
+                         hard_constraints: str = "") -> str:
     """行程规划工具：用独立 LLM 调用把已收集资料合成为结构化行程 JSON。
 
-    JSON 解析失败自动重试 1 次（对应任务书"JSON 解析失败重试 1 次"）。
+    JSON 解析失败自动重试一次，避免偶发格式漂移直接导致整个 Agent 降级。
     """
     from app.core.llm_client import chat_json_detailed
 
-    evidence_text = "\n\n".join(_last_evidence[-6:]) or "（暂无资料，请如实输出'资料未提及'）"
+    evidence_text = "\n\n".join(context.get_evidence()[-6:]) or "（暂无资料，请如实输出'资料未提及'）"
     prompt = (_PLAN_PROMPT.replace("{evidence}", evidence_text[:6000])
               .replace("{city}", city).replace("{days}", str(days))
-              .replace("{preferences}", preferences or "无"))
+              .replace("{preferences}", preferences or "无")
+              .replace("{origin}", origin or "未提供")
+              .replace("{start_date}", start_date or "未提供")
+              .replace("{travelers}", travelers or "未提供")
+              .replace("{budget}", str(budget or 0)).replace("{currency}", currency or "CNY")
+              .replace("{transport_preference}", transport_preference or "无")
+              .replace("{hotel_level}", hotel_level or "无")
+              .replace("{hard_constraints}", hard_constraints or "无"))
     last_err = None
     for attempt in range(2):
         try:
-            raw, _usage = chat_json_detailed(prompt)
+            raw, _usage = chat_json_detailed(prompt, purpose="plan_itinerary")
             raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
             data = json.loads(raw)
             if not data.get("days"):
                 raise ValueError("缺少 days 字段")
             # 追加 meta 便于前端渲染
-            data["meta"] = {"city": city, "days": days, "preferences": preferences}
+            data["meta"] = {
+                "origin": origin, "city": city, "start_date": start_date, "days": days,
+                "travelers": travelers, "budget": budget, "currency": currency,
+                "transport_preference": transport_preference, "hotel_level": hotel_level,
+                "preferences": preferences, "hard_constraints": hard_constraints,
+            }
             text = json.dumps(data, ensure_ascii=False)
-            _last_evidence.append(f"[plan_itinerary:{city}x{days}] 行程JSON已生成")
+            context.add_evidence(f"[plan_itinerary:{city}x{days}] 行程JSON已生成")
             logger.info("plan_itinerary：{} x {}天 生成成功", city, days)
             return text
         except Exception as e:  # noqa: BLE001
@@ -221,9 +274,8 @@ def _tool_plan_itinerary(city: str, days: int, preferences: str = "") -> str:
     return f"行程生成失败：{str(last_err)[:120]}"
 
 
-def execute_tool(name: str, arguments: str) -> str:
+def execute_tool(name: str, arguments: str, context: AgentToolContext) -> str:
     """统一工具执行入口：永不抛异常（失败返回错误文本，循环继续）。"""
-    global _last_kb_citations, _last_evidence
     try:
         args = json.loads(arguments) if arguments else {}
     except json.JSONDecodeError:
@@ -231,36 +283,24 @@ def execute_tool(name: str, arguments: str) -> str:
 
     try:
         if name == "search_kb":
-            return _tool_search_kb(str(args.get("query", "")))
+            return _tool_search_kb(str(args.get("query", "")), context)
         if name == "web_search":
-            return _tool_web_search(str(args.get("query", "")))
+            return _tool_web_search(str(args.get("query", "")), context)
         if name == "get_weather":
-            return _tool_get_weather(str(args.get("city", "")), str(args.get("date_hint", "")))
+            return _tool_get_weather(str(args.get("city", "")), str(args.get("date_hint", "")), context)
         if name == "plan_itinerary":
             return _tool_plan_itinerary(str(args.get("city", "")),
                                         int(args.get("days", 3)),
-                                        str(args.get("preferences", "")))
+                                        str(args.get("preferences", "")), context,
+                                        origin=str(args.get("origin", "")),
+                                        start_date=str(args.get("start_date", "")),
+                                        travelers=str(args.get("travelers", "")),
+                                        budget=float(args.get("budget", 0) or 0),
+                                        currency=str(args.get("currency", "CNY")),
+                                        transport_preference=str(args.get("transport_preference", "")),
+                                        hotel_level=str(args.get("hotel_level", "")),
+                                        hard_constraints=str(args.get("hard_constraints", "")))
         return f"未知工具：{name}"
     except Exception as e:  # noqa: BLE001 —— 工具崩溃不阻断 Agent 循环
         logger.warning("工具 {} 执行异常：{}", name, e)
         return f"工具执行异常：{str(e)[:120]}"
-    finally:
-        if name == "search_kb":
-            pass  # citations 池由 _tool_search_kb 维护
-
-
-def reset_tool_state() -> None:
-    """每次 Agent 任务开始前重置收集池（避免跨请求串数据）。"""
-    global _last_kb_citations, _last_evidence
-    _last_kb_citations = []
-    _last_evidence = []
-
-
-def get_kb_citations() -> List[dict]:
-    """获取本次 Agent 任务收集的知识库引用（最终转 SSE citations）。"""
-    return list(_last_kb_citations)
-
-
-def get_evidence() -> List[str]:
-    """获取本次 Agent 任务的证据池（复核节点的幻觉检查依据）。"""
-    return list(_last_evidence)

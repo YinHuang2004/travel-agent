@@ -15,10 +15,12 @@
 是语义匹配（"三亚" vs "三亚景点/三亚线路"均属同城，BGE-M3 归一化后正确命中约 0.64~0.67、
 无关城市约 0.59~0.61）。阈值按实测分布标定，但四级分级机制与原版逐字一致。
 """
+import re
 from typing import List
 
 from app.clients import milvus_store
 from app.clients.bge_m3_embed import embed_queries
+from app.conf.settings import settings
 from app.core.logger import logger
 from query_process.state import QueryState
 
@@ -37,6 +39,20 @@ def item_confirm(state: QueryState) -> dict:
     - clarify_question : 澄清追问话术（有候选时触发，由 graph 条件边短路到答案输出）
     """
     item_names = state.get("item_names", [])
+    raw_text = state.get("query", "")
+    has_explicit_destination = any(city in raw_text for city in settings.DESTINATIONS)
+    ambiguous_recommendation = bool(re.search(
+        r"(哪里|去哪|去哪个|哪个城市|什么地方|推荐(?:一个|个)?地方|适合去|适合.{0,8}地方)", raw_text
+    ))
+    # “没有任何候选”也是需要澄清的状态。旧逻辑只处理 0.62~0.64 候选，导致
+    # “看海去哪/带老人孩子去哪”等泛需求全部穿透到全库检索。
+    if ambiguous_recommendation and not has_explicit_destination:
+        question = (
+            "您还没有明确目的地。请告诉我更偏好的区域、出发时间、预算和游玩偏好，"
+            f"或从知识库现有目的地中选择：{'、'.join(settings.DESTINATIONS)}。"
+        )
+        logger.info("主体确认：泛目的地推荐触发确定性澄清 | {}", raw_text)
+        return {"confirmed_cities": [], "candidate_cities": [], "clarify_question": question}
     confirmed: List[str] = []
     candidates: List[str] = []   # 0.62~0.64 高概率候选（触发澄清追问）
     suspects: List[str] = []     # 0.60~0.62 疑似（宽泛参考，不追问）

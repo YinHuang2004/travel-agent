@@ -1,5 +1,5 @@
 services:
-  travel-rag:
+  travel-agent:
     build: .
     ports:
       - "8200:8200"

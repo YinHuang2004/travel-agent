@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""认证路由四件套：register / login / refresh / logout（5.5-3）。
+"""认证路由：注册、登录、令牌刷新、退出和当前用户查询。
 
 - 登录/刷新成功通过 Set-Cookie 下发 httpOnly 令牌（浏览器主路径）；
 - 响应体同时返回 access token（CLI/评估脚本用 Bearer 兼容路径）；
@@ -32,6 +32,7 @@ class LoginReq(BaseModel):
 
 @router.post("/register")
 def register(req: RegisterReq, response: Response):
+    """校验注册参数并创建用户；用户名冲突以 400 返回。"""
     if req.role not in ("user", "admin"):
         raise HTTPException(400, "role 仅支持 user / admin")
     if not settings.JWT_SECRET:

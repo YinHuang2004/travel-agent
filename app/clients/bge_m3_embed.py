@@ -17,6 +17,7 @@ _lock = threading.Lock()
 
 
 def _get_ef():
+    """按需创建进程级 BGE-M3 实例，并用双重检查避免并发重复加载大模型。"""
     global _ef
     if _ef is None:
         with _lock:

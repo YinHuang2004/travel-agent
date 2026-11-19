@@ -11,7 +11,7 @@ def embed_and_store(docs: List[dict], chunks: List[dict],
                     replace_titles: List[str] = None, tenant_id: str = "default") -> int:
     """全量向量化并入库，返回 chunk 数量。
 
-    升级新增：replace_titles（增量替换前先删旧切片）、tenant_id（租户隔离字段）。
+    ``replace_titles`` 用于增量替换前删除旧切片，``tenant_id`` 贯穿两类集合。
     """
     replace_titles = replace_titles or []
     for title in replace_titles:

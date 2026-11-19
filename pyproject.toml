@@ -1,5 +1,5 @@
 [project]
-name = "travel-rag"
+name = "travel-agent"
 version = "0.1.0"
 description = "智游智库 - 基于 RAG 的旅游知识库智能问答系统（掌柜智库旅游行业实战版）"
 requires-python = ">=3.11"

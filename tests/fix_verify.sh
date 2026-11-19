@@ -8,7 +8,9 @@ uv run uvicorn app.web.main:app --port $PORT > logs/smoke_server_fix.log 2>&1 &
 SRV=$!
 sleep 12
 PASS=0; FAIL=0
+# 汇总断言结果，保留后续清理和诊断步骤的执行机会。
 check() { if [ "$2" -eq 0 ]; then echo "[PASS] $1"; PASS=$((PASS+1)); else echo "[FAIL] $1"; FAIL=$((FAIL+1)); fi; }
+# 每五秒读取任务状态，最长等待三十分钟后返回 timeout。
 wait_task() { local tid=$1 i; for i in $(seq 1 360); do
   st=$(curl -s "http://127.0.0.1:$PORT/api/import/$tid" | python -c "import sys,json;print(json.load(sys.stdin).get('status',''))" 2>/dev/null)
   if [ "$st" = "success" ] || [ "$st" = "failed" ]; then echo "$st"; return; fi; sleep 5; done; echo timeout; }

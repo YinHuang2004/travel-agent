@@ -1,0 +1,12 @@
+{"qid":"agent-plan-001","query":"从上海出发，2026年12月5日去成都3天，2位成人1位儿童，总预算8000元，优先高铁和亲子酒店，饮食不吃辣，请规划行程","expected_mode":"plan","expected_destination":"成都","expected_days":3,"max_budget":8000}
+{"qid":"agent-plan-002","query":"从北京出发，2027年1月10日去三亚4天，2位成人，总预算12000元，飞机出行，住四星酒店，安排轻松的自然摄影行程","expected_mode":"plan","expected_destination":"三亚","expected_days":4,"max_budget":12000}
+{"qid":"agent-plan-003","query":"从南京出发，2026年11月20日到杭州2天，2位成人1位老人，预算5000元，公共交通优先，老人需要低强度，请安排行程","expected_mode":"plan","expected_destination":"杭州","expected_days":2,"max_budget":5000}
+{"qid":"agent-plan-004","query":"从广州出发，2027年3月12日去厦门3天，3位成人，人民币9000元预算，住民宿，偏好美食和人文，请规划路线","expected_mode":"plan","expected_destination":"厦门","expected_days":3,"max_budget":9000}
+{"qid":"agent-plan-005","query":"从武汉出发，2027年4月2日去张家界3天，2位成人，总预算7000元，自驾，酒店舒适型，有一人不能爬山，请设计低强度行程","expected_mode":"plan","expected_destination":"张家界","expected_days":3,"max_budget":7000}
+{"qid":"agent-plan-006","query":"从深圳出发，2027年5月1日到云南5天，4位成人，总预算20000元，飞机加公共交通，住四星酒店，偏好自然和小众路线，请生成行程","expected_mode":"plan","expected_destination":"云南","expected_days":5,"max_budget":20000}
+{"qid":"agent-clarify-001","query":"帮我规划成都3天亲子行程","expected_mode":"clarify","expected_missing":["出发地","出发日期","出行人数（成人/儿童/老人）","总预算和币种"]}
+{"qid":"agent-clarify-002","query":"从上海出发，下周去杭州玩，2位成人，预算5000元","expected_mode":"clarify","expected_missing":["行程天数"]}
+{"qid":"agent-clarify-003","query":"2027年2月1日从北京出发玩4天，2位成人，预算10000元","expected_mode":"clarify","expected_missing":["目的地"]}
+{"qid":"agent-clarify-004","query":"从广州出发，2027年6月1日去厦门3天，总预算6000元，请安排行程","expected_mode":"clarify","expected_missing":["出行人数（成人/儿童/老人）"]}
+{"qid":"agent-clarify-005","query":"从南京出发，2027年7月1日去杭州2天，2位成人，请规划路线","expected_mode":"clarify","expected_missing":["总预算和币种"]}
+{"qid":"agent-clarify-006","query":"从武汉出发去张家界3天，2位成人，预算7000元，帮我规划","expected_mode":"clarify","expected_missing":["出发日期"]}

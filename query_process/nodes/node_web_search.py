@@ -43,7 +43,7 @@ def _call_web_search(query: str, count: int = 5) -> list:
         "params": {
             "protocolVersion": _MCP_PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "travel-rag", "version": "1.0.0"},
+            "clientInfo": {"name": "travel-agent", "version": "1.0.0"},
         },
     }
     payload_call = {

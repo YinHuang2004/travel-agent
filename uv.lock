@@ -4403,7 +4403,7 @@ wheels = [
 ]
 
 [[package]]
-name = "travel-rag"
+name = "travel-agent"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

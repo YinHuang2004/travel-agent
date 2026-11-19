@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""最小测试集（P2 加分项）：只测三个纯逻辑——RRF 去重融合 / 防断崖截断 / history 并发写。
+"""纯逻辑回归测试：RRF 去重融合、防断崖截断与 history 并发写。
 
 运行：uv run pytest tests/ -v
 说明：防断崖测试通过 monkeypatch 打桩 SiliconFlow rerank API（离线、不调外部服务）。
@@ -12,8 +12,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-
-# ==================== 1. RRF 去重融合 ====================
 
 def test_rrf_fusion_dedup_and_merge():
     """三路召回含同源 chunk：去重合并、多路加权、保留最优原文。"""
@@ -48,14 +46,13 @@ def test_rrf_fusion_dedup_and_merge():
     assert len(out["fused"]) == 3
 
 
-# ==================== 2. 防断崖动态截断 ====================
-
 @pytest.fixture()
 def patched_rerank(monkeypatch):
     """打桩 SiliconFlow rerank：按传入文本顺序返回预设分数（离线）。"""
     scores_holder = {}
 
     def fake_rerank(query, texts, top_n=30):
+        """返回调用方设置的确定性分数，隔离外部重排服务。"""
         scores_holder["scores"] = scores_holder.get("scores", [1.0, 0.9, 0.5, 0.2])
         return [{"index": i, "relevance_score": s} for i, s in enumerate(scores_holder["scores"])]
 
@@ -102,8 +99,6 @@ def test_cliff_truncation_all_irrelevant_hits_min(patched_rerank):
     assert len(out["context"]) == 3
 
 
-# ==================== 3. history 并发写（单连接 + threading.Lock） ====================
-
 def test_history_concurrent_writes(tmp_path, monkeypatch):
     """8 线程并发写 + 读：全局锁串行化，无丢失、无异常（多线程安全的核心验证）。"""
     from app.conf.settings import settings  # 注意：这里要的是 Settings 实例，不是 app.conf.settings 模块
@@ -118,6 +113,7 @@ def test_history_concurrent_writes(tmp_path, monkeypatch):
     errors = []
 
     def worker(tid):
+        """反复写读独立会话，并收集线程异常供主线程断言。"""
         try:
             for i in range(5):
                 history_store.add_message(f"s{tid}", "user", f"msg-{tid}-{i}")

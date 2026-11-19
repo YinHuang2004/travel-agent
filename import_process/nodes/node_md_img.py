@@ -32,6 +32,7 @@ _PROMPT_TPL = "这是“{file_title}”文档中的一张图片，图片上文�
 
 
 def _is_supported_image(name: str) -> bool:
+    """按不区分大小写的扩展名判断图片是否可由当前链路处理。"""
     return os.path.splitext(name)[1].lower() in IMAGE_EXTENSIONS
 
 

@@ -16,12 +16,15 @@
 - 指代消解正确率 = multi/cross 层改写后 item_names 覆盖 expected_item_names 的比例；
 - 行为正确率 = expected_behavior 与实际行为一致的比例；
 - P50/P95 时延 = 检索+生成端到端（不含 judge；预热后；BGE-M3 本地 CPU）；
-- token 成本 = answer + judge 的 usage 总和（rewrite/HyDE 内部调用未计入，口径见下）。
+- token 成本 = 当前请求内所有模型调用（rewrite/HyDE/answer/judge）之和，并按 purpose 拆分。
 """
 import argparse
+import hashlib
 import json
 import os
+import platform
 import statistics
+import subprocess
 import sys
 import time
 
@@ -31,6 +34,7 @@ from app.clients.eval_judge import append_bad_cases, judge_faithfulness  # noqa:
 from app.conf.settings import settings  # noqa: E402
 from app.core.llm_client import chat_detailed  # noqa: E402
 from app.core.logger import logger  # noqa: E402
+from app.core.observability import trace_scope  # noqa: E402
 from query_process.graph import run_retrieval  # noqa: E402
 from query_process.nodes.node_answer import build_answer_messages  # noqa: E402
 
@@ -40,6 +44,7 @@ RESULTS_DIR = os.path.join(ROOT, "data", "eval")
 
 
 def load_eval_set(path: str = EVAL_SET_PATH) -> list:
+    """从 JSONL 加载 RAG 评测样本，忽略空行。"""
     items = []
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
@@ -49,7 +54,7 @@ def load_eval_set(path: str = EVAL_SET_PATH) -> list:
     return items
 
 
-def run_one(item: dict, answer_prompt_path: str = "") -> dict:
+def _run_one(item: dict, answer_prompt_path: str = "") -> dict:
     """对单题跑完整链路（检索→生成→打分），返回逐题结果 dict。
 
     answer_prompt_path 非空时临时切换 answer prompt（A/B 实验的"只换 prompt"单变量），
@@ -92,7 +97,7 @@ def run_one(item: dict, answer_prompt_path: str = "") -> dict:
         # ---- 正常生成（离线：关闭流式，chat_detailed 同步调用）----
         t1 = time.perf_counter()
         messages = build_answer_messages(query, state.get("context", []), history)
-        answer, usage = chat_detailed(messages)
+        answer, usage = chat_detailed(messages, purpose="answer")
         result["answer"] = answer
         result["latency_s"] = round(time.perf_counter() - t0, 2)
         result["total_tokens"] = usage.get("total_tokens", 0)
@@ -144,9 +149,27 @@ def run_one(item: dict, answer_prompt_path: str = "") -> dict:
     return result
 
 
+def run_one(item: dict, answer_prompt_path: str = "") -> dict:
+    """为单题建立完整用量账本，包含检索内部调用和两次 Judge。"""
+    with trace_scope("rag_eval_case", {"qid": item["qid"]}) as trace:
+        result = _run_one(item, answer_prompt_path=answer_prompt_path)
+        summary = trace.summary()
+    judge_tokens = sum(
+        call["total_tokens"] for call in summary["llm_calls"]
+        if call["purpose"].startswith("judge_")
+    )
+    result["usage"] = summary["usage"]
+    result["usage_by_purpose"] = summary["by_purpose"]
+    result["online_tokens"] = summary["usage"]["total_tokens"] - judge_tokens
+    result["judge_tokens"] = judge_tokens
+    result["total_tokens"] = summary["usage"]["total_tokens"]
+    return result
+
+
 def aggregate(results: list) -> dict:
     """聚合成指标 dict（整体 + 分层）。"""
     def _agg(rows: list) -> dict:
+        """计算一个样本分组的准确率、质量、成本、时延和近似置信区间。"""
         if not rows:
             return {}
         m: dict = {"n": len(rows)}
@@ -172,6 +195,16 @@ def aggregate(results: list) -> dict:
         m["p95_latency_s"] = round(lat_sorted[int(len(lat_sorted) * 0.95)], 2) if lat_sorted else 0
         m["avg_latency_s"] = round(statistics.mean(lat), 2)
         m["total_tokens"] = sum(r.get("total_tokens", 0) for r in rows)
+        m["online_tokens"] = sum(r.get("online_tokens", 0) for r in rows)
+        m["judge_tokens"] = sum(r.get("judge_tokens", 0) for r in rows)
+        if len(rows) > 1:
+            acc_values = [1.0 if r.get("behavior_correct") else 0.0 for r in rows]
+            acc_half = 1.96 * statistics.stdev(acc_values) / (len(rows) ** 0.5)
+            lat_half = 1.96 * statistics.stdev(lat) / (len(rows) ** 0.5)
+            m["behavior_acc_ci95"] = [round(max(0, m["behavior_acc"] - acc_half), 4),
+                                      round(min(1, m["behavior_acc"] + acc_half), 4)]
+            m["avg_latency_ci95_s"] = [round(max(0, m["avg_latency_s"] - lat_half), 2),
+                                       round(m["avg_latency_s"] + lat_half, 2)]
         return m
 
     overall = _agg(results)
@@ -189,14 +222,15 @@ def results_to_markdown(name: str, metrics: dict, variant_note: str = "") -> str
         f"- 时间：{time.strftime('%Y-%m-%d %H:%M:%S')}",
         f"- 口径：端到端（检索+生成，关流式，不含 judge）；BGE-M3 本地 CPU；qwen-flash；"
         f"judge 与生成同模型（自评偏差风险），每题 judge 跑 2 次取均值",
-        f"- rewrite/HyDE 等中间 LLM 调用的 token 未计入成本（只计 answer+judge）",
+        f"- Token 已覆盖 rewrite、HyDE、answer 和 judge，并同时报告线上口径（不含 judge）",
     ]
     if variant_note:
         lines.append(f"- 变体说明：{variant_note}")
     lines += ["", "## 整体指标", "", "| 指标 | 值 |", "|---|---|"]
     for k in ["n", "behavior_acc", "citation_precision", "recall_at_5", "faithfulness",
               "rewrite_acc", "clarify_acc", "refuse_acc", "p50_latency_s", "p95_latency_s",
-              "avg_latency_s", "total_tokens"]:
+              "avg_latency_s", "online_tokens", "judge_tokens", "total_tokens",
+              "behavior_acc_ci95", "avg_latency_ci95_s"]:
         if k in o:
             lines.append(f"| {k} | {o[k]} |")
     lines += ["", "## 分层指标", "", "| 层 | n | behavior_acc | citation_precision | recall@5 | faithfulness | rewrite_acc | clarify_acc | refuse_acc | p50(s) |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -208,12 +242,57 @@ def results_to_markdown(name: str, metrics: dict, variant_note: str = "") -> str
     return "\n".join(lines) + "\n"
 
 
+def _sha256(path: str) -> str:
+    """计算数据集或提示词内容哈希，用于定位实验输入版本。"""
+    with open(path, "rb") as file:
+        return hashlib.sha256(file.read()).hexdigest()
+
+
+def build_run_metadata(dataset_path: str, answer_prompt_path: str = "", repeats: int = 1) -> dict:
+    """记录复现实验所需的代码、数据、Prompt、模型和环境指纹。"""
+    def git(*args) -> str:
+        """读取 Git 元数据；非仓库或命令不可用时显式记录 unknown。"""
+        try:
+            return subprocess.check_output(["git", *args], cwd=ROOT, text=True,
+                                           stderr=subprocess.DEVNULL).strip()
+        except Exception:
+            return "unknown"
+
+    prompt_path = answer_prompt_path or os.path.join(ROOT, "prompts", "answer.txt")
+    if answer_prompt_path and not os.path.isabs(prompt_path):
+        prompt_path = os.path.join(ROOT, prompt_path)
+    return {
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "git_commit": git("rev-parse", "HEAD"),
+        "git_dirty": bool(git("status", "--porcelain")),
+        "python": sys.version,
+        "platform": platform.platform(),
+        "llm_model": settings.LLM_MODEL,
+        "agent_model": settings.AGENT_MODEL or settings.LLM_MODEL,
+        "temperature": settings.LLM_TEMPERATURE,
+        "dataset_path": os.path.relpath(dataset_path, ROOT),
+        "dataset_sha256": _sha256(dataset_path),
+        "answer_prompt_sha256": _sha256(prompt_path) if os.path.exists(prompt_path) else "missing",
+        "repeats": repeats,
+        "retrieval": {
+            "recall_top_k": settings.RECALL_TOP_K,
+            "rrf_k": settings.RRF_K,
+            "rerank_drop_threshold": settings.RERANK_DROP_THRESHOLD,
+            "rewrite_history_limit": settings.REWRITE_HISTORY_LIMIT,
+            "hyde_enabled": settings.HYDE_ENABLED,
+            "web_search_enabled": settings.WEB_SEARCH_ENABLED,
+        },
+    }
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="travel_rag 离线评估")
+    """应用单变量覆盖、逐题评测，并输出 JSON、Markdown 与 bad cases。"""
+    parser = argparse.ArgumentParser(description="travel-agent 离线评估")
     parser.add_argument("--name", required=True, help="本次评估名称（如 baseline / exp1_A）")
     parser.add_argument("--answer-prompt", default="", help="覆盖 answer prompt 路径（相对项目根，A/B 实验①用）")
     parser.add_argument("--cliff", type=float, default=None, help="覆盖 RERANK_DROP_THRESHOLD（实验②用）")
     parser.add_argument("--rewrite-limit", type=int, default=None, help="覆盖 REWRITE_HISTORY_LIMIT（实验③用）")
+    parser.add_argument("--repeat", type=int, default=1, help="每个样本重复次数，用于估计波动与置信区间")
     args = parser.parse_args()
 
     # ---- 实验变量覆盖（单变量原则：每次只允许覆盖一个）----
@@ -236,13 +315,17 @@ def main() -> None:
         skipped_layers.append("multimodal")
     items = [it for it in items if it["layer"] not in skipped_layers]
 
-    logger.info("==== 评估开始：{}（{} 题，覆盖 {}）====", args.name, len(items), overrides or "无（基线/原配置）")
+    repeat_count = max(args.repeat, 1)
+    expanded = [(run_index, item) for run_index in range(1, repeat_count + 1) for item in items]
+    logger.info("==== 评估开始：{}（{} 题 x {} 次，覆盖 {}）====", args.name, len(items), repeat_count,
+                overrides or "无（基线/原配置）")
     results = []
     bad_rows = []
     bad_cases_path = os.path.join(RESULTS_DIR, "bad_cases.md")
-    for i, item in enumerate(items, 1):
+    for i, (run_index, item) in enumerate(expanded, 1):
         try:
             r = run_one(item, answer_prompt_path=args.answer_prompt)
+            r["repeat_index"] = run_index
         except Exception as e:  # noqa: BLE001 —— 单题失败不阻断评估整体
             logger.error("[eval {}] 评估失败：{}", item["qid"], e)
             r = {"qid": item["qid"], "layer": item["layer"], "query": item["query"],
@@ -265,7 +348,8 @@ def main() -> None:
                              "cited_docs": r.get("cited_docs"), "expected_docs": item.get("expected_docs"),
                              "faithfulness": r.get("faithfulness"), "faith_reason": "; ".join(r.get("faith_reasons", [])[:1]),
                              "answer": r.get("answer")})
-        logger.info("[{}/{}] {} 完成：行为={} 正确={}", i, len(items), r["qid"], r.get("behavior"), r.get("behavior_correct"))
+        logger.info("[{}/{}] {}#{} 完成：行为={} 正确={}", i, len(expanded), r["qid"], run_index,
+                    r.get("behavior"), r.get("behavior_correct"))
 
     # 恢复配置
     settings.RERANK_DROP_THRESHOLD = saved_cliff
@@ -275,7 +359,9 @@ def main() -> None:
     # 落 JSON（A/B runner 直接读这里的矩阵）
     out_json = os.path.join(RESULTS_DIR, f"results_{args.name}.json")
     with open(out_json, "w", encoding="utf-8") as f:
-        json.dump({"name": args.name, "overrides": overrides, "metrics": metrics, "results": results},
+        json.dump({"name": args.name, "overrides": overrides,
+                   "run_metadata": build_run_metadata(EVAL_SET_PATH, args.answer_prompt, repeat_count),
+                   "metrics": metrics, "results": results},
                   f, ensure_ascii=False, indent=2)
     # 落 markdown
     variant_note = "；".join(overrides) if overrides else ""

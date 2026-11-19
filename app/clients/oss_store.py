@@ -58,6 +58,7 @@ def upload_image(local_path: str, object_name: str) -> str:
 
 
 def _guess_content_type(path: str) -> str:
+    """根据扩展名推断图片 MIME 类型，未知格式按 JPEG 交给现有上传链路。"""
     ext = os.path.splitext(path)[1].lower()
     return {
         ".png": "image/png",

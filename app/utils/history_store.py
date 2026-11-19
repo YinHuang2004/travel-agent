@@ -13,6 +13,7 @@ _conn: sqlite3.Connection = None
 
 
 def _get_conn() -> sqlite3.Connection:
+    """延迟初始化会话库，并为旧库补齐用户与租户列以保持向后兼容。"""
     global _conn
     if _conn is None:
         _conn = sqlite3.connect(settings.HISTORY_DB_PATH, check_same_thread=False)
@@ -26,7 +27,7 @@ def _get_conn() -> sqlite3.Connection:
                 created_at TEXT NOT NULL
             )
         """)
-        # 升级新增（5.5-3 行级权限）：user_id / tenant_id 列（老库 ALTER 增列，兼容已有数据）
+        # 启动时幂等补列，使已有单用户数据库可以直接迁移到行级权限模型。
         for col, ddl in [("user_id", "INTEGER DEFAULT 0"), ("tenant_id", "TEXT DEFAULT 'default'")]:
             try:
                 _conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {ddl}")
@@ -44,6 +45,7 @@ def create_session(title: str = "") -> str:
 
 def add_message(session_id: str, role: str, content: str, citations: str = "",
                 user_id: int = 0, tenant_id: str = "default") -> None:
+    """原子追加一条会话消息，同时保存归属字段供后续行级权限校验。"""
     with _lock:
         conn = _get_conn()
         conn.execute(
@@ -54,21 +56,30 @@ def add_message(session_id: str, role: str, content: str, citations: str = "",
         conn.commit()
 
 
-def get_history(session_id: str, limit: int = 8) -> List[Dict]:
-    """取最近 limit 条消息（按时间正序返回），供多轮改写用。"""
+def get_history(session_id: str, limit: int = 8, user_id: int = None,
+                tenant_id: str = "default") -> List[Dict]:
+    """按时间正序返回最近消息；启用用户过滤时只读取所属租户的本人会话。"""
     with _lock:
         conn = _get_conn()
-        rows = conn.execute(
-            "SELECT role, content, citations, created_at FROM messages WHERE session_id=? ORDER BY id DESC LIMIT ?",
-            (session_id, limit),
-        ).fetchall()
+        if user_id:
+            rows = conn.execute(
+                "SELECT role, content, citations, created_at FROM messages "
+                "WHERE session_id=? AND user_id=? AND tenant_id=? ORDER BY id DESC LIMIT ?",
+                (session_id, int(user_id), tenant_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT role, content, citations, created_at FROM messages "
+                "WHERE session_id=? ORDER BY id DESC LIMIT ?",
+                (session_id, limit),
+            ).fetchall()
     return [{"role": r[0], "content": r[1], "citations": r[2], "created_at": r[3]} for r in reversed(rows)]
 
 
 def list_sessions(tenant_id: str = "default", user_id: int = None) -> List[Dict]:
     """会话列表：session_id + 首条用户提问作为标题 + 最后活跃时间。
 
-    行级权限（5.5-3）：user_id 传入时只返回该用户自己的会话（admin 同样只见自己的）。
+    user_id 传入时只返回该用户自己的会话，管理员也不跨用户读取聊天内容。
     """
     with _lock:
         conn = _get_conn()

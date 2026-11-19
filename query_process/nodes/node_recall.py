@@ -40,7 +40,8 @@ def hyde_search(state: QueryState) -> dict:
         return {"hyde_hits": [], "hyde_text": ""}
     try:
         tpl = open(_HYDE_PROMPT, encoding="utf-8").read()
-        hyde_text = chat(tpl.replace("{query}", state["rewritten_query"]), temperature=0.5).strip()[:300]
+        hyde_text = chat(tpl.replace("{query}", state["rewritten_query"]), temperature=0.5,
+                         purpose="hyde").strip()[:300]
         dense, sparse = embed_queries([hyde_text])
         hits = milvus_store.hybrid_search_chunks(
             dense[0], sparse[0],
