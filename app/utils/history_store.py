@@ -116,6 +116,12 @@ def delete_session(session_id: str, tenant_id: str = "default", user_id: int = N
         conn = _get_conn()
         if not _session_owner_ok(conn, session_id, tenant_id, user_id or 0):
             return False
-        conn.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
+        if user_id:
+            conn.execute(
+                "DELETE FROM messages WHERE session_id=? AND tenant_id=? AND user_id=?",
+                (session_id, tenant_id, int(user_id)),
+            )
+        else:
+            conn.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
         conn.commit()
     return True

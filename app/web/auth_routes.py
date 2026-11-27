@@ -6,7 +6,7 @@
 - refresh 落库可吊销：logout 吊销 + 清 cookie；被吊销/过期的 refresh 一律 401。
 """
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.conf.settings import settings
 from app.core.logger import logger
@@ -19,10 +19,11 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 class RegisterReq(BaseModel):
+    # 兼容旧客户端：即使仍发送 role/tenant_id 也会被服务端忽略，不能参与授权。
+    model_config = ConfigDict(extra="ignore")
+
     username: str = Field(min_length=3, max_length=32)
     password: str = Field(min_length=6, max_length=64)
-    role: str = "user"          # 注册默认 user；admin 角色仅供种子/内网初始化（文档注明）
-    tenant_id: str = ""
 
 
 class LoginReq(BaseModel):
@@ -31,22 +32,25 @@ class LoginReq(BaseModel):
 
 
 @router.post("/register")
-def register(req: RegisterReq, response: Response):
-    """校验注册参数并创建用户；用户名冲突以 400 返回。"""
-    if req.role not in ("user", "admin"):
-        raise HTTPException(400, "role 仅支持 user / admin")
+def register(req: RegisterReq, response: Response, request: Request):
+    """公开注册固定创建普通用户；管理员只能由服务端受信任初始化流程创建。"""
+    check_csrf(request)
     if not settings.JWT_SECRET:
         raise HTTPException(500, "服务端未配置 JWT_SECRET，认证不可用")
     try:
-        user = auth_store.create_user(req.username, req.password, role=req.role, tenant_id=req.tenant_id)
+        # 角色与租户均为服务端授权属性，绝不能信任公开请求中的同名字段。
+        user = auth_store.create_user(
+            req.username, req.password, role="user", tenant_id=settings.DEFAULT_TENANT,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "username": user["username"], "role": user["role"], "tenant_id": user["tenant_id"]}
 
 
 @router.post("/login")
-def login(req: LoginReq, response: Response):
+def login(req: LoginReq, response: Response, request: Request):
     """登录：校验密码 → 签发 access+refresh → httpOnly Cookie 下发。"""
+    check_csrf(request)
     user = auth_store.authenticate(req.username, req.password)
     if not user:
         logger.warning("登录失败：{}", req.username)
@@ -62,6 +66,7 @@ def login(req: LoginReq, response: Response):
 @router.post("/refresh")
 def refresh(request: Request, response: Response):
     """刷新 access：校验 refresh cookie/Bearer（未过期且未吊销）→ 换发新 access + 新 refresh（旋转）。"""
+    check_csrf(request)
     token = request.cookies.get(REFRESH_COOKIE)
     if not token:
         auth = request.headers.get("authorization", "")
@@ -87,6 +92,7 @@ def refresh(request: Request, response: Response):
 @router.post("/logout")
 def logout(request: Request, response: Response):
     """退出：吊销 refresh（落库）+ 清除两个 cookie。"""
+    check_csrf(request)
     token = request.cookies.get(REFRESH_COOKIE)
     if not token:
         auth = request.headers.get("authorization", "")

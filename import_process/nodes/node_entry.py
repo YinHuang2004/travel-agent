@@ -13,6 +13,7 @@ from typing import List
 
 from app.conf.settings import settings
 from app.core.logger import logger
+from app.utils.tenant_utils import validate_tenant_id
 
 CATEGORY_MAP = {
     "景点攻略": "景点介绍",
@@ -57,6 +58,7 @@ def load_documents(tenant_id: str = "default", only_paths: list = None) -> List[
     - raw_bytes / file_hash：为增量比对提供内容指纹；
     - .srt/.txt 视频字幕与讲稿（VIDEO_RETRIEVAL_ENABLED）、图片样本（MULTIMODAL_ENABLED）。
     """
+    tenant_id = validate_tenant_id(tenant_id)
     base_dir = settings.DOCS_DIR if tenant_id == settings.DEFAULT_TENANT \
         else os.path.join(settings.DOCS_DIR, tenant_id)
     docs = []

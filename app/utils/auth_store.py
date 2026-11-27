@@ -16,6 +16,7 @@ from typing import Dict, Optional
 
 from app.conf.settings import settings
 from app.core.logger import logger
+from app.utils.tenant_utils import validate_tenant_id
 
 _lock = threading.Lock()
 _conn: Optional[sqlite3.Connection] = None
@@ -67,7 +68,9 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def create_user(username: str, password: str, role: str = "user", tenant_id: str = "") -> Dict:
     """创建用户（username 唯一冲突抛 ValueError）。"""
-    tenant = tenant_id or (settings.DEFAULT_TENANT if not settings.MULTI_TENANT_ENABLED else _tenant_from(username))
+    tenant = validate_tenant_id(
+        tenant_id or (settings.DEFAULT_TENANT if not settings.MULTI_TENANT_ENABLED else _tenant_from(username))
+    )
     now = datetime.now().isoformat(timespec="seconds")
     with _lock:
         conn = _get_conn()

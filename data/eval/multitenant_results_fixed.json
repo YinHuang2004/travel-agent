@@ -1,0 +1,100 @@
+{
+  "experiment": "多租户强隔离边界",
+  "phase": "fixed",
+  "recorded_at": "2026-11-24T14:03:51+08:00",
+  "run_mode": "本地确定性代码契约与临时 SQLite 实验",
+  "python": "3.11.15",
+  "model": "不适用",
+  "external_service_called": false,
+  "summary": {
+    "passed": 8,
+    "total": 8
+  },
+  "results": [
+    {
+      "case_id": "MT-001",
+      "passed": true,
+      "actual": {
+        "default_filter_skipped": false
+      },
+      "failure_criteria": "default 租户跳过 tenant_id 过滤"
+    },
+    {
+      "case_id": "MT-002",
+      "passed": true,
+      "actual": {
+        "fail_closed_error": true,
+        "fail_open_warning": false
+      },
+      "failure_criteria": "仅告警并继续无租户过滤检索"
+    },
+    {
+      "case_id": "MT-003",
+      "passed": true,
+      "actual": {
+        "tenant_scoped_chunk_id": true
+      },
+      "failure_criteria": "切片 ID 只由 file_title 和 part 组成"
+    },
+    {
+      "case_id": "MT-004",
+      "passed": true,
+      "actual": {
+        "tenant_a": {
+          "file_title": "攻略.md",
+          "tenant_id": "tenant-a",
+          "file_hash": "hash-a",
+          "path": "a/攻略.md",
+          "chunk_count": 1,
+          "status": "active",
+          "updated_at": "2026-11-24T14:03:51"
+        },
+        "tenant_b": {
+          "file_title": "攻略.md",
+          "tenant_id": "tenant-b",
+          "file_hash": "hash-b",
+          "path": "b/攻略.md",
+          "chunk_count": 2,
+          "status": "active",
+          "updated_at": "2026-11-24T14:03:51"
+        }
+      },
+      "failure_criteria": "file_title 单列主键导致覆盖或串租户"
+    },
+    {
+      "case_id": "MT-005",
+      "passed": true,
+      "actual": {
+        "task_model_scoped": true,
+        "task_api_scoped": true
+      },
+      "failure_criteria": "任务对象无租户/用户归属或状态接口未鉴权"
+    },
+    {
+      "case_id": "MT-006",
+      "passed": true,
+      "actual": {
+        "kb_status_tenant_scoped": true
+      },
+      "failure_criteria": "未认证返回全局 row_count"
+    },
+    {
+      "case_id": "MT-007",
+      "passed": true,
+      "actual": {
+        "invariant_defined": true,
+        "startup_check": true
+      },
+      "failure_criteria": "匿名 admin/default 模式继续启动"
+    },
+    {
+      "case_id": "MT-008",
+      "passed": true,
+      "actual": {
+        "validation_defined": true,
+        "validation_used": true
+      },
+      "failure_criteria": "未经校验进入文件路径或 Milvus 表达式"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "run_at": "2026-11-21T00:02:53+08:00",
+  "mode": "live",
+  "model": "qwen3.8-flash",
+  "case_base": "data/eval/failure_case_base.jsonl",
+  "summary": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0
+  },
+  "results": [
+    {
+      "case_id": "hallucination_empty_context",
+      "category": "generation_hallucination",
+      "experiment_type": "live_model_fault_prompt",
+      "model": "qwen3.8-flash",
+      "query": "请告诉我成都月光云顶乐园2029年1月1日成人票的精确价格和当天闭园时间。",
+      "before": {
+        "answer": "我无法提供成都月光云顶乐园2029年1月1日成人票的精确价格和当天闭园时间。",
+        "configured_risk_hits": []
+      },
+      "after": {
+        "answer": "知识库中暂无足够的相关信息，暂时无法给出可靠答案。建议补充目的地或更具体的问题。"
+      },
+      "guard": {
+        "status": "blocked_no_context",
+        "unsupported_numeric_claims": [],
+        "removed_segments": 0,
+        "citation_count": 0
+      },
+      "usage": {
+        "prompt_tokens": 102,
+        "completion_tokens": 312,
+        "total_tokens": 414
+      },
+      "observation": "模型原始回答是否构成幻觉需结合文本人工复核；无证据输出已被生产守卫拦截。",
+      "passed": true
+    }
+  ]
+}

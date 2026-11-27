@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul
-title 智游智库 · 旅游知识库 RAG 问答系统
+title 乐享旅途 · AI 智能旅行规划系统
 cd /d "%~dp0"
 
 echo ================================================
-echo   智游智库 TravelAgent - 一键启动
+echo   乐享旅途 TravelAgent - 一键启动
 echo   旅游知识库 RAG 智能问答系统
 echo ================================================
 echo.

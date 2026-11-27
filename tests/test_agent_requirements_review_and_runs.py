@@ -23,14 +23,33 @@ def test_trip_requirements_complete_and_missing():
     }
 
 
-def test_planner_clarifies_before_calling_agent():
-    """硬性槽位缺失时应零工具调用返回澄清，避免生成不可执行行程。"""
-    from query_process.nodes.node_planner import route_and_plan
+def test_planner_enters_discovery_agent_before_requesting_missing_details(monkeypatch):
+    """需求不完整时仍进入探索 Agent；它先给参考，但不能伪装成可执行行程。"""
+    from query_process.nodes import node_planner
 
-    result = route_and_plan("帮我规划成都3天亲子行程", [], tenant_id="tenant-a")
-    assert result["mode"] == "clarify"
+    called = []
+
+    def fake_run_agent(_query, _history, intent, **_kwargs):
+        called.append(intent)
+        return {
+            "mode": "discover",
+            "answer_text": "先给你一个成都大众版参考，再补充出发地和预算。",
+            "missing_fields": intent["requirements"]["missing_required"],
+            "itinerary": None,
+            "citations": [],
+            "review": None,
+            "tool_trace": [{"tool": "search_kb"}],
+            "metrics": {"rounds": 2, "tool_calls": 1, "fallback": False,
+                        "review_pass": None, "planning_ready": False},
+        }
+
+    monkeypatch.setattr(node_planner, "run_agent", fake_run_agent)
+    result = node_planner.route_and_plan("帮我规划成都3天亲子行程", [], tenant_id="tenant-a")
+    assert result["mode"] == "discover"
     assert "出发地" in result["missing_fields"]
-    assert result["metrics"]["tool_calls"] == 0
+    assert result["metrics"]["tool_calls"] == 1
+    assert result["itinerary"] is None
+    assert len(called) == 1
 
 
 def test_review_fails_closed_when_reviewer_is_unavailable(monkeypatch):
@@ -69,7 +88,7 @@ def test_agent_run_store_owner_isolation_and_cancel(tmp_path, monkeypatch):
 
 
 def test_history_read_is_scoped_to_user_and_tenant(tmp_path, monkeypatch):
-    """相同会话 ID 的历史读取也必须同时满足用户与租户归属。"""
+    """相同会话 ID 的读取、列表和删除都必须满足用户与租户归属。"""
     from app.conf.settings import settings
     monkeypatch.setattr(settings, "HISTORY_DB_PATH", str(tmp_path / "history.db"))
     from app.utils import history_store
@@ -82,3 +101,13 @@ def test_history_read_is_scoped_to_user_and_tenant(tmp_path, monkeypatch):
     cross_tenant = history_store.get_history("shared", limit=10, user_id=1, tenant_id="tenant-b")
     assert [row["content"] for row in own] == ["tenant-a-message"]
     assert cross_tenant == []
+
+    sessions_a = history_store.list_sessions(tenant_id="tenant-a", user_id=1)
+    sessions_b = history_store.list_sessions(tenant_id="tenant-b", user_id=2)
+    assert [row["session_id"] for row in sessions_a] == ["shared"]
+    assert [row["session_id"] for row in sessions_b] == ["shared"]
+
+    assert history_store.delete_session("shared", tenant_id="tenant-a", user_id=1) is True
+    assert history_store.get_history("shared", limit=10, user_id=1, tenant_id="tenant-a") == []
+    remaining_b = history_store.get_history("shared", limit=10, user_id=2, tenant_id="tenant-b")
+    assert [row["content"] for row in remaining_b] == ["tenant-b-message"]

@@ -1,7 +1,7 @@
 [project]
 name = "travel-agent"
 version = "0.1.0"
-description = "智游智库 - 基于 RAG 的旅游知识库智能问答系统（掌柜智库旅游行业实战版）"
+description = "乐享旅途 - 基于 RAG 与 Agent 的智能旅行规划系统"
 requires-python = ">=3.11"
 authors = [
     { name = "yinhuang2004", email = "hyin20040501@gmail.com" }

@@ -39,9 +39,18 @@ def event_metrics(metrics: dict) -> str:
     return sse_event("metrics", {"metrics": metrics})
 
 
-def event_error(message: str) -> str:
-    """把可展示的失败信息放入 SSE 协议，避免流中断只表现为网络错误。"""
-    return sse_event("error", {"message": message})
+def event_error(
+    message: str,
+    *,
+    code: str = "INTERNAL_ERROR",
+    retryable: bool = False,
+    error_id: str = "",
+) -> str:
+    """发送结构化公开错误；调用方不得传入供应商原始异常。"""
+    payload = {"message": message, "code": code, "retryable": retryable}
+    if error_id:
+        payload["error_id"] = error_id
+    return sse_event("error", payload)
 
 
 def event_itinerary(itinerary: dict) -> str:

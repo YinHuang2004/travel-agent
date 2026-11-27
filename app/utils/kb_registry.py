@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """知识库文件登记表（SQLite）：增量更新的事实来源。
 
-- kb_files：file_title 唯一键 → file_hash(sha256) / updated_at / chunk_count / path / tenant_id / status；
+- kb_files：(tenant_id, file_title) 复合主键 → file_hash / updated_at / chunk_count / path / status；
 - 增量导入逻辑：hash 相同 → 跳过；hash 变化或新文件 → 重新解析入库并替换旧切片；
 - 源文件消失 → status 标记 missing（管理页可见，删除由用户确认）。
 
@@ -20,21 +20,57 @@ _conn: Optional[sqlite3.Connection] = None
 
 
 def _get_conn() -> sqlite3.Connection:
-    """延迟初始化知识文件登记表；登记表是增量导入状态的事实来源。"""
+    """延迟初始化登记表；自动把旧 file_title 单主键迁移为租户复合主键。"""
     global _conn
     if _conn is None:
         _conn = sqlite3.connect(settings.KB_REGISTRY_DB_PATH, check_same_thread=False)
         _conn.execute("""
             CREATE TABLE IF NOT EXISTS kb_files (
-                file_title TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL DEFAULT 'default',
+                file_title TEXT NOT NULL,
                 file_hash TEXT NOT NULL,
                 path TEXT NOT NULL,
                 chunk_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'active',
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, file_title)
             )
         """)
+        pk_columns = [
+            row[1] for row in sorted(
+                (row for row in _conn.execute("PRAGMA table_info(kb_files)").fetchall() if row[5]),
+                key=lambda row: row[5],
+            )
+        ]
+        if pk_columns != ["tenant_id", "file_title"]:
+            _conn.execute("BEGIN IMMEDIATE")
+            try:
+                _conn.execute("""
+                    CREATE TABLE kb_files_v2 (
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
+                        file_title TEXT NOT NULL,
+                        file_hash TEXT NOT NULL,
+                        path TEXT NOT NULL,
+                        chunk_count INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (tenant_id, file_title)
+                    )
+                """)
+                _conn.execute("""
+                    INSERT INTO kb_files_v2
+                        (tenant_id, file_title, file_hash, path, chunk_count, status, updated_at)
+                    SELECT COALESCE(NULLIF(tenant_id, ''), 'default'), file_title,
+                           file_hash, path, chunk_count, status, updated_at
+                    FROM kb_files
+                """)
+                _conn.execute("DROP TABLE kb_files")
+                _conn.execute("ALTER TABLE kb_files_v2 RENAME TO kb_files")
+                _conn.commit()
+            except Exception:
+                _conn.rollback()
+                raise
+        _conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_files_updated ON kb_files(tenant_id, updated_at DESC)")
         _conn.commit()
     return _conn
 
@@ -64,7 +100,8 @@ def upsert_file(file_title: str, tenant_id: str, file_hash: str, path: str, chun
         _get_conn().execute(
             "INSERT INTO kb_files (file_title, tenant_id, file_hash, path, chunk_count, status, updated_at) "
             "VALUES (?,?,?,?,?,'active',?) "
-            "ON CONFLICT(file_title) DO UPDATE SET file_hash=?, path=?, chunk_count=?, status='active', updated_at=?",
+            "ON CONFLICT(tenant_id, file_title) DO UPDATE SET "
+            "file_hash=?, path=?, chunk_count=?, status='active', updated_at=?",
             (file_title, tenant_id, file_hash, path, chunk_count,
              datetime.now().isoformat(timespec="seconds"),
              file_hash, path, chunk_count, datetime.now().isoformat(timespec="seconds")),

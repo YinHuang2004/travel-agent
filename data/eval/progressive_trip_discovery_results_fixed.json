@@ -1,0 +1,36 @@
+{
+  "experiment": "模糊旅行需求的渐进式 Agent 探索",
+  "recorded_at": "2026-11-25T17:24:45+08:00",
+  "runtime": "Windows PowerShell / uv / deterministic fault fixture",
+  "model": "deepseek-v4.1-flash-1017",
+  "external_service_called": false,
+  "experiment_type": "deterministic_agent_loop_simulation",
+  "input": {
+    "query": "我想去南宁",
+    "known": [
+      "destination"
+    ],
+    "missing_count": 5
+  },
+  "output": {
+    "mode": "discover",
+    "agent_rounds": 2,
+    "tool_calls": 1,
+    "tool_names": [
+      "search_kb"
+    ],
+    "itinerary_generated": false,
+    "answer_text": "先给你一个南宁大众版参考：可以从城市风貌、本地美食和周边自然体验中选择。以下只是 2～3 天参考方向，不是最终可执行行程。你从哪里出发、什么时候去和玩几天？几个人、预算大概多少？"
+  },
+  "checks": {
+    "mode_is_discover": true,
+    "agent_used_multiple_rounds": true,
+    "search_tool_called": true,
+    "plan_tool_not_available": true,
+    "no_executable_itinerary": true,
+    "helpful_reference_first": true,
+    "asks_for_next_details": true
+  },
+  "passed": true,
+  "note": "模型响应与检索结果均为预置样本；没有调用真实模型、Milvus 或联网服务。"
+}

@@ -13,6 +13,7 @@
 - search_kb 返回带 [文件|城市] 标注的证据文本，供规划引用与 citations 收集。
 """
 import json
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Dict, List
@@ -158,14 +159,14 @@ def _tool_web_search(query: str, context: AgentToolContext) -> str:
     from query_process.nodes.node_web_search import _call_web_search
 
     try:
-        docs = _call_web_search(query, count=5)
+        docs = _call_web_search(query, count=8)
     except Exception as e:  # noqa: BLE001
         return f"联网搜索失败：{str(e)[:120]}"
     if not docs:
         return "联网搜索无结果。"
-    text = "\n".join(f"- {d['title']}（{d['url']}）：{d['snippet'][:150]}" for d in docs)
-    context.add_evidence(f"[web_search:{query}]\n{text[:1500]}")
-    return text[:2500]
+    text = "\n".join(f"- {d['title']}（{d['url']}）：{d['snippet'][:300]}" for d in docs)
+    context.add_evidence(f"[web_search:{query}]\n{text[:2500]}")
+    return text[:4000]
 
 
 _WMO_CODE = {
@@ -217,7 +218,7 @@ _PLAN_PROMPT = """你是资深旅游行程规划师。请严格基于【参考�
 只输出 JSON（不要输出任何其他内容），schema：
 {"days": [{"day": 1, "date": "YYYY-MM-DD", "date_plan": "第1天主题", "time_slots": [{"time": "09:00", "place": "地点", "activity": "做什么", "transport": "怎么去", "duration_minutes": 120, "estimated_cost": 100, "budget": "预算说明", "food_tips": "餐饮建议", "evidence_refs": [1]}], "hotel": "当晚住宿建议", "hotel_cost": 300}], "budget_summary": {"transport": 0, "tickets": 0, "food": 0, "hotel": 0, "total": 0, "currency": "CNY"}, "unverified_items": []}
 
-要求：{days}天；每天 3~5 个 time_slot；place/activity/budget 必须来自参考资料；每个地点用 evidence_refs 指向证据编号；预算合计不得超过总预算；资料不足或营业时间/路程无法验证的项目必须写入 unverified_items，不得假装已验证。
+要求：{days}天；每天 3~5 个 time_slot；place/activity/budget 必须来自参考资料；每个地点用 evidence_refs 指向证据编号；预算合计不得超过总预算（总预算为 0 或未提供时，按资料合理估价并正常输出 budget_summary，不做上限校验）；资料不足或营业时间/路程无法验证的项目必须写入 unverified_items，不得假装已验证。
 
 【参考资料】
 {evidence}
@@ -274,8 +275,48 @@ def _tool_plan_itinerary(city: str, days: int, preferences: str, context: AgentT
     return f"行程生成失败：{str(last_err)[:120]}"
 
 
+def tool_result_status(result: str) -> str:
+    """把工具结果归一为 ok/empty/error，供轨迹和 bad case 归因使用。"""
+    text = str(result or "").strip()
+    error_markers = (
+        "工具参数 JSON 解析失败", "工具执行异常", "工具输出异常", "工具执行超时",
+        "未知工具", "联网搜索失败", "天气查询失败", "行程生成失败",
+    )
+    if not text or any(marker in text for marker in error_markers):
+        return "error"
+    if any(marker in text for marker in ("未命中", "无结果", "未查到", "暂无资料")):
+        return "empty"
+    return "ok"
+
+
+def _validate_tool_output(name: str, result) -> str:
+    """统一清洗工具脏数据：校验类型、空值、控制字符、长度和行程 JSON 结构。"""
+    if not isinstance(result, str):
+        return f"工具输出异常：{name} 返回类型 {type(result).__name__}，预期 str"
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", result).strip()
+    if not text:
+        return f"工具输出异常：{name} 返回空内容"
+
+    max_chars = max(1000, settings.AGENT_TOOL_MAX_OUTPUT_CHARS)
+    if name != "plan_itinerary":
+        max_chars = min(max_chars, 4000)
+    if len(text) > max_chars:
+        if name == "plan_itinerary":
+            return f"工具输出异常：plan_itinerary 结果超过 {max_chars} 字符，拒绝截断无效 JSON"
+        text = text[:max_chars] + "\n[工具输出已按安全上限截断]"
+
+    if name == "plan_itinerary" and not text.startswith("行程生成失败"):
+        try:
+            data = json.loads(text)
+            if not isinstance(data, dict) or not isinstance(data.get("days"), list) or not data["days"]:
+                return "工具输出异常：plan_itinerary 缺少非空 days 数组"
+        except json.JSONDecodeError as exc:
+            return f"工具输出异常：plan_itinerary 返回无效 JSON：{str(exc)[:100]}"
+    return text
+
+
 def execute_tool(name: str, arguments: str, context: AgentToolContext) -> str:
-    """统一工具执行入口：永不抛异常（失败返回错误文本，循环继续）。"""
+    """统一工具执行入口：白名单分发并校验输出，任何失败都转为可观测错误文本。"""
     try:
         args = json.loads(arguments) if arguments else {}
     except json.JSONDecodeError:
@@ -283,24 +324,26 @@ def execute_tool(name: str, arguments: str, context: AgentToolContext) -> str:
 
     try:
         if name == "search_kb":
-            return _tool_search_kb(str(args.get("query", "")), context)
-        if name == "web_search":
-            return _tool_web_search(str(args.get("query", "")), context)
-        if name == "get_weather":
-            return _tool_get_weather(str(args.get("city", "")), str(args.get("date_hint", "")), context)
-        if name == "plan_itinerary":
-            return _tool_plan_itinerary(str(args.get("city", "")),
-                                        int(args.get("days", 3)),
-                                        str(args.get("preferences", "")), context,
-                                        origin=str(args.get("origin", "")),
-                                        start_date=str(args.get("start_date", "")),
-                                        travelers=str(args.get("travelers", "")),
-                                        budget=float(args.get("budget", 0) or 0),
-                                        currency=str(args.get("currency", "CNY")),
-                                        transport_preference=str(args.get("transport_preference", "")),
-                                        hotel_level=str(args.get("hotel_level", "")),
-                                        hard_constraints=str(args.get("hard_constraints", "")))
-        return f"未知工具：{name}"
+            raw = _tool_search_kb(str(args.get("query", "")), context)
+        elif name == "web_search":
+            raw = _tool_web_search(str(args.get("query", "")), context)
+        elif name == "get_weather":
+            raw = _tool_get_weather(str(args.get("city", "")), str(args.get("date_hint", "")), context)
+        elif name == "plan_itinerary":
+            raw = _tool_plan_itinerary(str(args.get("city", "")),
+                                       int(args.get("days", 3)),
+                                       str(args.get("preferences", "")), context,
+                                       origin=str(args.get("origin", "")),
+                                       start_date=str(args.get("start_date", "")),
+                                       travelers=str(args.get("travelers", "")),
+                                       budget=float(args.get("budget", 0) or 0),
+                                       currency=str(args.get("currency", "CNY")),
+                                       transport_preference=str(args.get("transport_preference", "")),
+                                       hotel_level=str(args.get("hotel_level", "")),
+                                       hard_constraints=str(args.get("hard_constraints", "")))
+        else:
+            return f"未知工具：{name}"
+        return _validate_tool_output(name, raw)
     except Exception as e:  # noqa: BLE001 —— 工具崩溃不阻断 Agent 循环
         logger.warning("工具 {} 执行异常：{}", name, e)
         return f"工具执行异常：{str(e)[:120]}"

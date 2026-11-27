@@ -1,0 +1,30 @@
+{
+  "experiment": "模糊旅行需求的渐进式 Agent 探索（真实联调）",
+  "recorded_at": "2026-11-25T17:13:48+08:00",
+  "runtime": "Windows PowerShell / uv / current local configuration",
+  "model": "deepseek-v4.1-flash-1017",
+  "external_service_called": true,
+  "experiment_type": "live_model_and_local_kb",
+  "input": {
+    "query": "我想去南宁",
+    "tenant_id": "default"
+  },
+  "output": {
+    "mode": null,
+    "agent_rounds": null,
+    "tool_calls": null,
+    "tool_names": [],
+    "itinerary_generated": false,
+    "answer_text": ""
+  },
+  "checks": {
+    "mode_is_discover": false,
+    "agent_used_multiple_rounds": false,
+    "search_tool_called": false,
+    "no_executable_itinerary": true,
+    "helpful_reference_first": false,
+    "asks_for_next_details": false
+  },
+  "passed": false,
+  "note": "该模式会真实调用当前配置的模型，并通过 search_kb 使用本地知识库。"
+}

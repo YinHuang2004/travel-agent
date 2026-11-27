@@ -18,6 +18,7 @@ from fastapi import Depends, HTTPException, Request, Response
 from app.conf.settings import settings
 from app.core.logger import logger
 from app.utils import auth_store
+from app.utils.tenant_utils import validate_tenant_id
 
 ACCESS_COOKIE = "tr_access"
 REFRESH_COOKIE = "tr_refresh"
@@ -80,18 +81,22 @@ def clear_auth_cookies(response: Response) -> None:
 
 
 def check_csrf(request: Request) -> None:
-    """写操作 CSRF 校验：Origin（若有）必须同源；Sec-Fetch-Site 不得为 cross-site。
+    """写操作 CSRF 校验：Origin 必须在可信白名单；Sec-Fetch-Site 不得为 cross-site。
 
     SameSite=Strict 已拦截绝大多数跨站携带，此处再校验浏览器来源作为双保险。
-    非浏览器客户端（CLI/curl）通常不带这两个头 → 放行（其鉴权靠 Bearer）。
+    使用 Cookie 鉴权的浏览器请求缺少 Origin 时拒绝；无 Cookie 的 CLI/Bearer 路径可不带 Origin。
     """
     if not settings.AUTH_ENABLED:
         return
     origin = request.headers.get("origin")
     if origin:
-        host = request.headers.get("host", "")
-        if host and not origin.endswith(host):
-            raise HTTPException(403, "CSRF 校验失败：Origin 与站点不匹配")
+        normalized_origin = origin.rstrip("/")
+        if normalized_origin not in settings.TRUSTED_ORIGINS:
+            logger.warning("CSRF 拒绝：不可信 Origin={} path={}", origin, request.url.path)
+            raise HTTPException(403, "CSRF 校验失败：Origin 不可信")
+    elif request.cookies.get(ACCESS_COOKIE) or request.cookies.get(REFRESH_COOKIE):
+        logger.warning("CSRF 拒绝：Cookie 写请求缺少 Origin path={}", request.url.path)
+        raise HTTPException(403, "CSRF 校验失败：缺少 Origin")
     site = request.headers.get("sec-fetch-site")
     if site and site not in ("same-origin", "same-site", "none"):
         raise HTTPException(403, f"CSRF 校验失败：Sec-Fetch-Site={site}")
@@ -130,8 +135,8 @@ def require_admin(user: Dict = Depends(get_current_user)) -> Dict:
 def current_tenant(user: Dict = Depends(get_current_user)) -> str:
     """当前租户：多租户开关关闭时恒为 default（行级隔离只在开启后生效）。"""
     if not settings.MULTI_TENANT_ENABLED:
-        return settings.DEFAULT_TENANT
-    return user.get("tenant_id") or settings.DEFAULT_TENANT
+        return validate_tenant_id(settings.DEFAULT_TENANT)
+    return validate_tenant_id(user.get("tenant_id") or settings.DEFAULT_TENANT)
 
 
 def get_optional_user(request: Request) -> Optional[Dict]:

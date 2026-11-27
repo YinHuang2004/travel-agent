@@ -29,6 +29,7 @@ class RunTrace:
     started_at: float = field(default_factory=time.time)
     llm_calls: list[dict] = field(default_factory=list)
     spans: list[dict] = field(default_factory=list)
+    events: list[dict] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def add_llm_call(self, row: dict) -> None:
@@ -41,11 +42,17 @@ class RunTrace:
         with self.lock:
             self.spans.append(row)
 
+    def add_event(self, row: dict) -> None:
+        """追加质量、降级或安全事件，供线上 bad case 按阶段检索。"""
+        with self.lock:
+            self.events.append(row)
+
     def summary(self) -> dict:
         """生成请求快照，并按调用目的汇总 Token、次数和延迟。"""
         with self.lock:
             calls = list(self.llm_calls)
             spans = list(self.spans)
+            events = list(self.events)
         usage = {
             "prompt_tokens": sum(c.get("prompt_tokens", 0) for c in calls),
             "completion_tokens": sum(c.get("completion_tokens", 0) for c in calls),
@@ -69,6 +76,7 @@ class RunTrace:
             "by_purpose": by_purpose,
             "llm_calls": calls,
             "spans": spans,
+            "events": events,
             "metadata": dict(self.metadata),
         }
 
@@ -125,6 +133,19 @@ def record_llm_call(purpose: str, model: str, usage: Optional[dict], latency_s: 
         "success": success,
         "retries": retries,
         "error": error[:300],
+    })
+
+
+def record_event(name: str, payload: Optional[dict] = None, *, severity: str = "info") -> None:
+    """记录结构化运行事件；不保存完整 Prompt、证据正文或用户敏感信息。"""
+    trace = current_trace()
+    if trace is None:
+        return
+    trace.add_event({
+        "name": name,
+        "severity": severity,
+        "at_ms": round((time.time() - trace.started_at) * 1000, 2),
+        "payload": payload or {},
     })
 
 

@@ -1,0 +1,40 @@
+{
+  "experiment": "LLM 供应商异常公开边界与重试策略",
+  "recorded_at": "2026-11-25T16:57:33+08:00",
+  "runtime": "Windows PowerShell / uv / local deterministic fault injection",
+  "model": "deepseek-v4.1-flash-1017",
+  "external_service_called": false,
+  "experiment_type": "deterministic_fault_injection",
+  "quota_403": {
+    "public_payload": {
+      "message": "AI 服务额度不足，请联系管理员处理。",
+      "code": "MODEL_QUOTA_EXHAUSTED",
+      "retryable": false,
+      "error_id": "synthetic-error-id"
+    },
+    "provider_calls": 1,
+    "retry_delays": [],
+    "checks": {
+      "single_provider_call": true,
+      "no_retry_sleep": true,
+      "stable_code": true,
+      "not_retryable": true,
+      "provider_detail_hidden": true
+    },
+    "passed": true
+  },
+  "transient_500": {
+    "provider_calls": 2,
+    "retry_delays": [
+      1
+    ],
+    "checks": {
+      "two_provider_calls": true,
+      "one_second_backoff": true,
+      "second_attempt_succeeded": true
+    },
+    "passed": true
+  },
+  "passed": true,
+  "note": "所有异常均为预置故障注入；没有发起真实模型请求。"
+}

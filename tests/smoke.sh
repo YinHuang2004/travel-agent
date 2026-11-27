@@ -12,9 +12,13 @@ check() { # check <名称> <表达式结果0/1>
   if [ "$2" -eq 0 ]; then echo "[PASS] $1"; PASS=$((PASS+1)); else echo "[FAIL] $1"; FAIL=$((FAIL+1)); fi
 }
 wait_task() { # 轮询导入任务直到结束（最多20分钟）
-  local tid=$1 i
+  local tid=$1 jar=${2:-} i
   for i in $(seq 1 240); do
-    st=$(curl -s "http://127.0.0.1:$PORT/api/import/$tid" | python -c "import sys,json;print(json.load(sys.stdin).get('status',''))" 2>/dev/null)
+    if [ -n "$jar" ]; then
+      st=$(curl -s -b "$jar" "http://127.0.0.1:$PORT/api/import/$tid" | python -c "import sys,json;print(json.load(sys.stdin).get('status',''))" 2>/dev/null)
+    else
+      st=$(curl -s "http://127.0.0.1:$PORT/api/import/$tid" | python -c "import sys,json;print(json.load(sys.stdin).get('status',''))" 2>/dev/null)
+    fi
     if [ "$st" = "success" ] || [ "$st" = "failed" ]; then echo "$st"; return; fi
     sleep 5
   done
@@ -24,7 +28,7 @@ wait_task() { # 轮询导入任务直到结束（最多20分钟）
 # ============ 场景A：基础服务（AUTH 关，视频+多模态开）============
 echo "======== A. 基础服务 + v2迁移 + 增量 + 视频/图片 ========="
 PORT=8201
-export VIDEO_RETRIEVAL_ENABLED=1 MULTIMODAL_ENABLED=1 AUTH_ENABLED=0
+export VIDEO_RETRIEVAL_ENABLED=1 MULTIMODAL_ENABLED=1 AUTH_ENABLED=0 MULTI_TENANT_ENABLED=0
 uv run uvicorn app.web.main:app --port $PORT > logs/smoke_server_a.log 2>&1 &
 SRV_A=$!
 sleep 12
@@ -94,7 +98,8 @@ kill $SRV_A 2>/dev/null; sleep 3
 # ============ 场景B：鉴权（AUTH 开，httpOnly Cookie + CSRF + RBAC）============
 echo "======== B. 认证 / RBAC / Cookie / CSRF ========="
 PORT=8202
-export AUTH_ENABLED=1 MULTI_TENANT_ENABLED=0 VIDEO_RETRIEVAL_ENABLED=0 MULTIMODAL_ENABLED=0
+export AUTH_ENABLED=1 MULTI_TENANT_ENABLED=0 VIDEO_RETRIEVAL_ENABLED=0 MULTIMODAL_ENABLED=0 AUTH_DB_PATH=./data/smoke_auth.db
+rm -f data/smoke_auth.db data/smoke_auth.db-shm data/smoke_auth.db-wal
 uv run uvicorn app.web.main:app --port $PORT > logs/smoke_server_b.log 2>&1 &
 SRV_B=$!
 sleep 12
@@ -123,8 +128,8 @@ tok=$(curl -s -X POST "http://127.0.0.1:$PORT/api/auth/login" -H "Content-Type: 
 code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $tok" "http://127.0.0.1:$PORT/api/sessions")
 check "B5 Bearer 兼容路径 → 200" $([ "$code" = "200" ]; echo $?)
 
-# B6 注册普通用户 → 调管理接口 → 403
-curl -s -X POST "http://127.0.0.1:$PORT/api/auth/register" -H "Content-Type: application/json" -d '{"username":"smokeuser","password":"smoke123456","role":"user"}' > /dev/null
+# B6 注册普通用户（伪造 admin 字段也必须被忽略）→ 调管理接口 → 403
+curl -s -X POST "http://127.0.0.1:$PORT/api/auth/register" -H "Content-Type: application/json" -d '{"username":"smokeuser","password":"smoke123456","role":"admin"}' > /dev/null
 J2=/tmp/smoke_cookies_user; rm -f $J2
 curl -s -c $J2 -X POST "http://127.0.0.1:$PORT/api/auth/login" -H "Content-Type: application/json" -d '{"username":"smokeuser","password":"smoke123456"}' > /dev/null
 code=$(curl -s -o /dev/null -w "%{http_code}" -b $J2 "http://127.0.0.1:$PORT/api/admin/kb/docs")
@@ -136,20 +141,24 @@ check "B7 跨站 Origin 写操作 → 403" $([ "$code" = "403" ]; echo $?)
 
 # B8 refresh 旋转 + logout 吊销（注意：curl -c 会自动更新 jar，测"旧token已吊销"需显式带旧值）
 OLD_REFRESH=$(grep tr_refresh $J | awk '{print $7}')
-r1=$(curl -s -b $J -c $J -X POST "http://127.0.0.1:$PORT/api/auth/refresh")
+r1=$(curl -s -b $J -c $J -X POST "http://127.0.0.1:$PORT/api/auth/refresh" -H "Origin: http://127.0.0.1:$PORT")
 echo "$r1" | grep -q '"ok":true'; check "B8a refresh 刷新成功" $?
-code=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: tr_refresh=$OLD_REFRESH" -X POST "http://127.0.0.1:$PORT/api/auth/refresh")
+code=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: tr_refresh=$OLD_REFRESH" -H "Origin: http://127.0.0.1:$PORT" -X POST "http://127.0.0.1:$PORT/api/auth/refresh")
 check "B8b 旧 refresh 已被旋转吊销 → 401" $([ "$code" = "401" ]; echo $?)
-curl -s -b $J -X POST "http://127.0.0.1:$PORT/api/auth/logout" > /dev/null
-code=$(curl -s -o /dev/null -w "%{http_code}" -b $J -X POST "http://127.0.0.1:$PORT/api/auth/refresh")
+curl -s -b $J -X POST "http://127.0.0.1:$PORT/api/auth/logout" -H "Origin: http://127.0.0.1:$PORT" > /dev/null
+code=$(curl -s -o /dev/null -w "%{http_code}" -b $J -H "Origin: http://127.0.0.1:$PORT" -X POST "http://127.0.0.1:$PORT/api/auth/refresh")
 check "B8c logout 吊销 refresh → 刷新 401" $([ "$code" = "401" ]; echo $?)
 
 kill $SRV_B 2>/dev/null; sleep 3
+rm -f data/smoke_auth.db data/smoke_auth.db-shm data/smoke_auth.db-wal
 
 # ============ 场景C：多租户行级隔离（AUTH+MULTI 开）============
 echo "======== C. 多租户行级隔离 ========="
 PORT=8203
-export AUTH_ENABLED=1 MULTI_TENANT_ENABLED=1
+export AUTH_ENABLED=1 MULTI_TENANT_ENABLED=1 AUTH_DB_PATH=./data/smoke_auth.db
+rm -f data/smoke_auth.db data/smoke_auth.db-shm data/smoke_auth.db-wal
+TRAVEL_ADMIN_PASSWORD=alice1234567 uv run python scripts/create_admin.py --username alice@a --tenant-id a > /dev/null
+TRAVEL_ADMIN_PASSWORD=bob123456789 uv run python scripts/create_admin.py --username bob@b --tenant-id b > /dev/null
 uv run uvicorn app.web.main:app --port $PORT > logs/smoke_server_c.log 2>&1 &
 SRV_C=$!
 sleep 12
@@ -159,18 +168,16 @@ mkdir -p "data/docs/a/美食推荐" "data/docs/b/美食推荐"
 cp data/docs/美食推荐/成都美食推荐.md "data/docs/a/美食推荐/甲租户专属美食.md"
 cp data/docs/美食推荐/成都美食推荐.md "data/docs/b/美食推荐/乙租户专属美食.md"
 
-# 注册两租户 admin 并各自导入
-curl -s -X POST "http://127.0.0.1:$PORT/api/auth/register" -H "Content-Type: application/json" -d '{"username":"alice@a","password":"alice123456","role":"admin"}' > /dev/null
-curl -s -X POST "http://127.0.0.1:$PORT/api/auth/register" -H "Content-Type: application/json" -d '{"username":"bob@b","password":"bob12345678","role":"admin"}' > /dev/null
+# 两租户管理员已在服务启动前通过受信任 CLI 创建，各自登录并导入。
 JA=/tmp/smoke_ta; JB=/tmp/smoke_tb; rm -f $JA $JB
-curl -s -c $JA -X POST "http://127.0.0.1:$PORT/api/auth/login" -H "Content-Type: application/json" -d '{"username":"alice@a","password":"alice123456"}' > /dev/null
-curl -s -c $JB -X POST "http://127.0.0.1:$PORT/api/auth/login" -H "Content-Type: application/json" -d '{"username":"bob@b","password":"bob12345678"}' > /dev/null
+curl -s -c $JA -X POST "http://127.0.0.1:$PORT/api/auth/login" -H "Content-Type: application/json" -d '{"username":"alice@a","password":"alice1234567"}' > /dev/null
+curl -s -c $JB -X POST "http://127.0.0.1:$PORT/api/auth/login" -H "Content-Type: application/json" -d '{"username":"bob@b","password":"bob123456789"}' > /dev/null
 
 tid=$(curl -s -b $JA -X POST "http://127.0.0.1:$PORT/api/import" -H "Content-Type: application/json" -d '{"rebuild":true}' | python -c "import sys,json;print(json.load(sys.stdin)['task_id'])")
-st=$(wait_task $tid)
+st=$(wait_task $tid $JA)
 check "C1 租户A 导入成功" $([ "$st" = "success" ]; echo $?)
 tid=$(curl -s -b $JB -X POST "http://127.0.0.1:$PORT/api/import" -H "Content-Type: application/json" -d '{"rebuild":true}' | python -c "import sys,json;print(json.load(sys.stdin)['task_id'])")
-st=$(wait_task $tid)
+st=$(wait_task $tid $JB)
 check "C2 租户B 导入成功" $([ "$st" = "success" ]; echo $?)
 
 # C3 文档列表按租户隔离
@@ -186,6 +193,7 @@ echo "$sse" | grep -q "乙租户专属美食"; check "C4b 租户B 检索命中�
 
 kill $SRV_C 2>/dev/null
 rm -rf "data/docs/a" "data/docs/b"
+rm -f data/smoke_auth.db data/smoke_auth.db-shm data/smoke_auth.db-wal
 
 echo ""
 echo "======== 冒烟结果：PASS=$PASS FAIL=$FAIL ========"

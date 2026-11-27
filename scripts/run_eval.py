@@ -19,6 +19,7 @@
 - token 成本 = 当前请求内所有模型调用（rewrite/HyDE/answer/judge）之和，并按 purpose 拆分。
 """
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -32,11 +33,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.clients.eval_judge import append_bad_cases, judge_faithfulness  # noqa: E402
 from app.conf.settings import settings  # noqa: E402
+from app.core.failure_diagnosis import diagnose_rag_case, retrieval_snapshot  # noqa: E402
 from app.core.llm_client import chat_detailed  # noqa: E402
 from app.core.logger import logger  # noqa: E402
 from app.core.observability import trace_scope  # noqa: E402
 from query_process.graph import run_retrieval  # noqa: E402
-from query_process.nodes.node_answer import build_answer_messages  # noqa: E402
+from query_process.nodes.node_answer import (  # noqa: E402
+    build_answer_messages,
+    filter_citations_for_context,
+    finalize_grounded_answer,
+    select_context,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EVAL_SET_PATH = os.path.join(ROOT, "data", "eval", "eval_set.jsonl")
@@ -84,6 +91,7 @@ def _run_one(item: dict, answer_prompt_path: str = "") -> dict:
             "confirmed_cities": state.get("confirmed_cities", []),
             "behavior": "answer", "answer": "", "cited_docs": [], "context_docs": [],
             "latency_s": 0.0, "total_tokens": 0, "faithfulness": None, "faith_reasons": [],
+            "retrieval_health": retrieval_snapshot(state),
         }
 
         # ---- 澄清短路：未进入检索，直接记行为 ----
@@ -92,13 +100,23 @@ def _run_one(item: dict, answer_prompt_path: str = "") -> dict:
             result["answer"] = state["clarify_question"]
             result["latency_s"] = round(time.perf_counter() - t0, 2)
             result["behavior_correct"] = expected_behavior == "clarify"
+            result["diagnosis"] = diagnose_rag_case(result, item)
             return result
 
         # ---- 正常生成（离线：关闭流式，chat_detailed 同步调用）----
         t1 = time.perf_counter()
-        messages = build_answer_messages(query, state.get("context", []), history)
-        answer, usage = chat_detailed(messages, purpose="answer")
+        answer_context = select_context(state.get("context", []))
+        answer_citations = filter_citations_for_context(state.get("citations", []), answer_context)
+        messages = build_answer_messages(query, answer_context, history)
+        raw_answer, usage = chat_detailed(messages, purpose="answer")
+        if settings.ANSWER_GUARD_ENABLED:
+            answer, answer_guard = finalize_grounded_answer(query, raw_answer, answer_context, answer_citations)
+        else:
+            answer, answer_guard = raw_answer, {"status": "disabled"}
+        state["context"] = answer_context
+        state["citations"] = answer_citations
         result["answer"] = answer
+        result["answer_guard"] = answer_guard
         result["latency_s"] = round(time.perf_counter() - t0, 2)
         result["total_tokens"] = usage.get("total_tokens", 0)
         logger.info("[eval {}] 检索 {:.1f}s 生成 {:.1f}s", qid, t_retrieval, time.perf_counter() - t1)
@@ -108,8 +126,15 @@ def _run_one(item: dict, answer_prompt_path: str = "") -> dict:
     # ---- 逐题指标 ----
     cited_docs = [c.get("file_title", "") for c in state.get("citations", [])]
     context_docs = list(dict.fromkeys(c.get("metadata", {}).get("file_title", "") for c in state.get("context", [])))
+    candidate_rows = (state.get("dense_hits", []) + state.get("hyde_hits", []) +
+                      state.get("web_hits", []) + state.get("fused", []))
+    candidate_docs = list(dict.fromkeys(
+        c.get("metadata", {}).get("file_title", "") for c in candidate_rows
+        if c.get("metadata", {}).get("file_title", "")
+    ))
     result["cited_docs"] = cited_docs
     result["context_docs"] = context_docs
+    result["candidate_docs"] = candidate_docs
     ctx_categories = [c.get("metadata", {}).get("category", "") for c in state.get("context", [])]
     cited_categories = {c.get("category", "") for c in state.get("citations", [])}
 
@@ -146,6 +171,7 @@ def _run_one(item: dict, answer_prompt_path: str = "") -> dict:
         result["behavior_correct"] = bool(result.get("refuse_ok"))
     else:
         result["behavior_correct"] = result["behavior"] == expected_behavior
+    result["diagnosis"] = diagnose_rag_case(result, item)
     return result
 
 
@@ -205,6 +231,11 @@ def aggregate(results: list) -> dict:
                                       round(min(1, m["behavior_acc"] + acc_half), 4)]
             m["avg_latency_ci95_s"] = [round(max(0, m["avg_latency_s"] - lat_half), 2),
                                        round(m["avg_latency_s"] + lat_half, 2)]
+        failures = Counter(
+            (r.get("diagnosis") or {}).get("failure_type", "unclassified")
+            for r in rows if (r.get("diagnosis") or {}).get("failure_type") != "not_a_bad_case"
+        )
+        m["failure_distribution"] = dict(failures)
         return m
 
     overall = _agg(results)
@@ -233,6 +264,13 @@ def results_to_markdown(name: str, metrics: dict, variant_note: str = "") -> str
               "behavior_acc_ci95", "avg_latency_ci95_s"]:
         if k in o:
             lines.append(f"| {k} | {o[k]} |")
+    lines += ["", "## 失败根因分布", "", "| failure_type | 数量 |", "|---|---:|"]
+    failure_distribution = o.get("failure_distribution") or {}
+    if failure_distribution:
+        for failure_type, count in sorted(failure_distribution.items()):
+            lines.append(f"| `{failure_type}` | {count} |")
+    else:
+        lines.append("| （无） | 0 |")
     lines += ["", "## 分层指标", "", "| 层 | n | behavior_acc | citation_precision | recall@5 | faithfulness | rewrite_acc | clarify_acc | refuse_acc | p50(s) |", "|---|---|---|---|---|---|---|---|---|---|"]
     for layer, m in metrics["by_layer"].items():
         lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
@@ -332,6 +370,7 @@ def main() -> None:
                  "behavior": "error", "answer": f"评估异常: {e}", "cited_docs": [],
                  "context_docs": [], "latency_s": 0, "total_tokens": 0,
                  "behavior_correct": False}
+        r["diagnosis"] = r.get("diagnosis") or diagnose_rag_case(r, item)
         results.append(r)
         # bad case 收集：faithfulness 低 / 引用不准 / 行为不符
         reasons = []
@@ -342,12 +381,13 @@ def main() -> None:
         if not r.get("behavior_correct", True):
             reasons.append(f"行为不符（实际 {r.get('behavior')} / 预期 {item.get('expected_behavior')}）")
         if reasons:
+            diagnosis = r.get("diagnosis") or {}
             bad_rows.append({"qid": r["qid"], "layer": r["layer"], "query": r["query"],
                              "reason": "；".join(reasons), "behavior": r.get("behavior"),
                              "expected": item.get("expected_behavior"),
                              "cited_docs": r.get("cited_docs"), "expected_docs": item.get("expected_docs"),
                              "faithfulness": r.get("faithfulness"), "faith_reason": "; ".join(r.get("faith_reasons", [])[:1]),
-                             "answer": r.get("answer")})
+                             "answer": r.get("answer"), "diagnosis": diagnosis})
         logger.info("[{}/{}] {}#{} 完成：行为={} 正确={}", i, len(expanded), r["qid"], run_index,
                     r.get("behavior"), r.get("behavior_correct"))
 

@@ -1,0 +1,58 @@
+{
+  "experiment": "用户/管理员 RBAC 权限边界",
+  "phase": "fixed",
+  "recorded_at": "2026-11-24T13:17:56+08:00",
+  "run_mode": "本地确定性接口与静态契约实验",
+  "python": "3.11.15",
+  "model": "不适用",
+  "external_service_called": false,
+  "summary": {
+    "passed": 5,
+    "total": 5
+  },
+  "results": [
+    {
+      "case_id": "RBAC-001",
+      "passed": true,
+      "actual": {
+        "register_status": 200,
+        "registered_role": "user",
+        "admin_probe_status": 403
+      },
+      "failure_criteria": "注册响应为 admin，或新账号可以调用管理员接口"
+    },
+    {
+      "case_id": "RBAC-002",
+      "passed": true,
+      "actual": {
+        "admin_probe_status": 403
+      },
+      "failure_criteria": "状态码不是 403"
+    },
+    {
+      "case_id": "RBAC-003",
+      "passed": true,
+      "actual": {
+        "admin_probe_status": 200
+      },
+      "failure_criteria": "状态码不是 200"
+    },
+    {
+      "case_id": "RBAC-004",
+      "passed": true,
+      "actual": {
+        "admin_route_meta": true,
+        "global_role_guard": true
+      },
+      "failure_criteria": "路由未声明 admin 权限或没有全局守卫"
+    },
+    {
+      "case_id": "RBAC-005",
+      "passed": true,
+      "actual": {
+        "public_admin_option": false
+      },
+      "failure_criteria": "公开注册表单仍包含 value=admin 的选项"
+    }
+  ]
+}

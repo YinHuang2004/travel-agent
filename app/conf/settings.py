@@ -88,10 +88,22 @@ class Settings:
     # 改写历史窗口是成本与指代消解质量之间的可评测参数。
     REWRITE_HISTORY_LIMIT: int = int(os.getenv("REWRITE_HISTORY_LIMIT", "6"))
 
+    # ---- 回答上下文与生成后守卫 ----
+    ANSWER_CONTEXT_MAX_CHARS: int = int(os.getenv("ANSWER_CONTEXT_MAX_CHARS", "8000"))
+    ANSWER_HISTORY_MAX_MESSAGES: int = int(os.getenv("ANSWER_HISTORY_MAX_MESSAGES", "4"))
+    ANSWER_HISTORY_MAX_CHARS: int = int(os.getenv("ANSWER_HISTORY_MAX_CHARS", "2400"))
+    ANSWER_GUARD_ENABLED: bool = os.getenv("ANSWER_GUARD_ENABLED", "1") == "1"
+
     # Agent 循环、复核、恢复和总超时。
     AGENT_ENABLED: bool = os.getenv("AGENT_ENABLED", "1") == "1"       # 总开关（关闭=纯固定流水线）
-    AGENT_MAX_ROUNDS: int = int(os.getenv("AGENT_MAX_ROUNDS", "4"))    # function calling 最大轮数
+    AGENT_MAX_ROUNDS: int = int(os.getenv("AGENT_MAX_ROUNDS", "6"))    # function calling 最大轮数
+    AGENT_MAX_TOOL_CALLS: int = int(os.getenv("AGENT_MAX_TOOL_CALLS", "12"))  # 单次任务工具调用总预算
+    AGENT_MAX_SAME_TOOL_CALLS: int = int(os.getenv("AGENT_MAX_SAME_TOOL_CALLS", "2"))  # 相同工具+参数上限
+    AGENT_MAX_NO_PROGRESS: int = int(os.getenv("AGENT_MAX_NO_PROGRESS", "2"))  # 连续相同结果上限
+    AGENT_TOOL_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TOOL_TIMEOUT_SECONDS", "45"))  # 单工具超时
+    AGENT_TOOL_MAX_OUTPUT_CHARS: int = int(os.getenv("AGENT_TOOL_MAX_OUTPUT_CHARS", "12000"))
     AGENT_REVIEW_ENABLED: bool = os.getenv("AGENT_REVIEW_ENABLED", "1") == "1"  # 规划结果复核
+    AGENT_DRAFT_ENABLED: bool = os.getenv("AGENT_DRAFT_ENABLED", "1") == "1"    # 目的地明确但缺槽位时先出草案行程再追问（关闭=探索模式）
     AGENT_MODEL: str = os.getenv("AGENT_MODEL", "")                    # 空 = 沿用 LLM_MODEL
     AGENT_RUN_DB_PATH: str = os.path.join(BASE_DIR, os.getenv("AGENT_RUN_DB_PATH", "./data/agent_runs.db").lstrip("./"))
     AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "180"))
@@ -109,6 +121,16 @@ class Settings:
     SEED_ADMIN_USERNAME: str = os.getenv("SEED_ADMIN_USERNAME", "")    # 启动播种管理员（可空）
     SEED_ADMIN_PASSWORD: str = os.getenv("SEED_ADMIN_PASSWORD", "")
     COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", "0") == "1"       # 生产 HTTPS 置 1
+    # 浏览器写请求的可信来源必须按 scheme://host:port 完整匹配；生产环境必须显式覆盖为正式域名。
+    TRUSTED_ORIGINS: tuple[str, ...] = tuple(
+        origin.strip().rstrip("/")
+        for origin in os.getenv(
+            "TRUSTED_ORIGINS",
+            "http://127.0.0.1:5173,http://localhost:5173,"
+            "http://127.0.0.1:8200,http://localhost:8200",
+        ).split(",")
+        if origin.strip()
+    )
 
     # 视频和图片数据需要额外样本或外部服务，因此默认关闭。
     VIDEO_RETRIEVAL_ENABLED: bool = os.getenv("VIDEO_RETRIEVAL_ENABLED", "0") == "1"

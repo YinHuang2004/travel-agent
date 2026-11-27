@@ -1,0 +1,40 @@
+{
+  "experiment": "模糊旅行需求的渐进式 Agent 探索（运行中 Web 服务联调）",
+  "recorded_at": "2026-11-25T17:27:45+08:00",
+  "runtime": "Windows PowerShell / FastAPI SSE / http://127.0.0.1:8200",
+  "model": "deepseek-v4.1-flash-1017",
+  "external_service_called": true,
+  "experiment_type": "live_web_model_and_in_process_kb",
+  "input": {
+    "query": "我想去南宁",
+    "transport": "HTTP SSE"
+  },
+  "output": {
+    "mode": "discover",
+    "agent_rounds": 2,
+    "tool_calls": 1,
+    "status_events": [
+      "run_created",
+      "agent_started",
+      "agent_round",
+      "tool_started",
+      "tool_finished",
+      "agent_round"
+    ],
+    "itinerary_generated": false,
+    "error_events": [],
+    "answer_text": "南宁挺适合第一次去慢慢玩的——它不是那种“打卡一个景点就走”的城市，白天看绿意和民族文化，晚上吃夜市、看江景，节奏很舒服。\n\n**先给你一个大众版参考：**\n\n- **城市气质**：被叫作“绿城”，核心体验可以概括成四块——绿城公园、民族文化、老城烟火、江边夜景。\n- **初次到访值得先放进行程的**：青秀山（5A，园区很大，建议留半天到大半天，可乘观光车）、广西民族博物馆（了解广西多民族文化，和青秀山相距不远，适合同日串联）、三街两巷（免费骑楼老街，下午到傍晚去最合适，旁边就是中山路一带）、邕江沿线/南湖公园（傍晚散步、看夜景）。\n- **美食方向**：中山路夜市（晚上7点后最热闹，酸嘢、卷筒粉、烤生蚝可以一路吃）、琅西夜市（本地人常去）、建政路夜市街、农院路夜市（广西大学附近）。中山路、水街、建政路这一带本身就是小吃集中区。\n\n**2～3 天思路（仅供参考，不是最终行程）：**\n\n- **2天版**：第一天走老城线，三街两巷—钟鼓楼—中山路夜市；第二天上午青秀山，下午广西民族博物馆，傍晚去邕江边或南湖公园收尾。\n- **3天版**：在上面基础上加一天“城市休闲”，东盟盛天地、民歌湖、南湖公园这类地方慢慢逛；如果时间宽裕，也可以延伸到大明山、靖西等周边，但那属于另一条线，最好单独安排。\n\n另外补充一句：知识库里的住宿、价格信息多为攻略性描述（比如经济型酒店普遍100～200元、机场大巴约20元、车程约40分钟），只能当参考，不能作为实时报价。具体班次、房价和营业时间需要出发前再确认。\n\n为了把这个方向变成能执行的行程，我想先了解三件事：\n\n1. **你从哪出发、大概什么时候走、能玩几天？**（比如周末2天，还是凑3～4天）\n2. **一共几个人？有带小孩或老人吗？预算大概是什么范围？**\n3. **偏好上更想偏哪种**：老城美食夜市为主、自然公园慢游，还是想加一段周边山水？这个可以稍后补充，先定前两项也行。"
+  },
+  "checks": {
+    "http_sse_completed": true,
+    "mode_is_discover": true,
+    "agent_started": true,
+    "search_tool_called": true,
+    "no_executable_itinerary": true,
+    "no_error_event": true,
+    "helpful_reference_first": true,
+    "asks_for_next_details": true
+  },
+  "passed": true,
+  "note": "使用短期内存 access token 调用本地 Web 服务；token 不写入结果或日志。"
+}

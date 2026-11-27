@@ -79,6 +79,12 @@ def append_bad_cases(bad_cases_path: str, rows: List[Dict]) -> None:
             f.write(f"\n## {r.get('qid', '?')}（layer={r.get('layer', '?')}）\n\n")
             f.write(f"- **问题**：{r.get('query', '')}\n")
             f.write(f"- **失败原因**：{r.get('reason', '')}\n")
+            diagnosis = r.get("diagnosis") or {}
+            if diagnosis:
+                f.write(f"- **根因阶段**：{diagnosis.get('stage', '')}\n")
+                f.write(f"- **根因类型**：`{diagnosis.get('failure_type', '')}`\n")
+                f.write(f"- **判定证据**：{diagnosis.get('evidence', '')}\n")
+                f.write(f"- **下一步排查**：{diagnosis.get('next_action', '')}\n")
             f.write(f"- **实际行为**：{r.get('behavior', '')} / 预期：{r.get('expected', '')}\n")
             if r.get("cited_docs") is not None:
                 f.write(f"- **引用文档**：{r.get('cited_docs')} / 预期：{r.get('expected_docs')}\n")

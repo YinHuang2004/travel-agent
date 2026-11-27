@@ -72,6 +72,41 @@ def _number(raw: str) -> int:
     return _CN_NUM.get(raw, 0)
 
 
+def _budget_from(value_text: str, unit: str, currency: str) -> tuple[float, str]:
+    """把预算数字和万/千/k 单位换算成数值与币种。"""
+    value = float(value_text)
+    normalized = (unit or "").lower()
+    if normalized == "万":
+        value *= 10000
+    elif normalized in ("千", "k"):
+        value *= 1000
+    cur = "USD" if (currency or "").upper() in ("美元", "USD") else "CNY"
+    return value, cur
+
+
+def _extract_budget(text: str) -> tuple[Optional[float], str]:
+    """从文本抽取总预算与币种，支持“8000元”“预算8000”“预算大概8k”“8k预算”“2万预算”等表达。"""
+    # 数字在前、币种单位结尾（如“8000元”“总预算8000元”）。
+    match = re.search(
+        r"(?:总?预算(?:为|是|约|控制在|大概)?\s*)?[¥￥]?\s*(\d+(?:\.\d+)?)\s*(万|千|[kK])?\s*(元|人民币|RMB|美元|USD)",
+        text, re.I)
+    if match:
+        return _budget_from(match.group(1), match.group(2), match.group(3))
+    # “预算 8000 / 预算大概8k”：预算词在前，单位可选。
+    match = re.search(
+        r"(?:总?预算|预算)(?:为|是|约|控制在|大概|差不多)?\s*[¥￥]?\s*(\d+(?:\.\d+)?)\s*(万|千|[kK])?",
+        text, re.I)
+    if match:
+        return _budget_from(match.group(1), match.group(2), "")
+    # “8k预算 / 2万预算”：预算词在后，必须带万/千/k 单位，避免把普通数字误判成预算。
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(万|千|[kK])\s*(?:元|人民币|RMB)?\s*(?:左右|以内|上下)?\s*(?:的)?预算",
+        text, re.I)
+    if match:
+        return _budget_from(match.group(1), match.group(2), "")
+    return None, "CNY"
+
+
 def extract_trip_requirements(query: str, history: list | None = None,
                               llm_data: dict | None = None) -> TripRequirements:
     """从本轮+最近用户历史抽取槽位；LLM 结果只补空，不覆盖确定性规则。"""
@@ -89,6 +124,15 @@ def extract_trip_requirements(query: str, history: list | None = None,
     for city in settings.DESTINATIONS:
         if city in text:
             req.destination = city
+    if not req.destination:
+        destination_match = re.search(
+            r"(?:去|到|前往)\s*([\u4e00-\u9fa5A-Za-z]{2,12}?)(?=\s*(?:旅游|旅行|游玩|玩|出差|[，。！？,.!?]|$))",
+            text,
+        )
+        if destination_match:
+            candidate = destination_match.group(1).strip()
+            if candidate not in {"哪里", "哪儿", "一个地方", "某个地方", "一个城市", "某个城市"}:
+                req.destination = candidate
     if not req.destination:
         req.destination = str(llm_data.get("destination") or llm_data.get("city") or "").strip()
 
@@ -120,19 +164,15 @@ def extract_trip_requirements(query: str, history: list | None = None,
         req.children = int(child.group(1)) if child else 0
         req.seniors = int(senior.group(1)) if senior else 0
         if not (req.adults or req.children or req.seniors):
-            people = re.search(r"(\d+)\s*(?:人|位)", text)
+            # 口语人数表达：“2个人”“两个人”“我们 3 位”。“个/位”量词可省略或被空格分隔。
+            people = re.search(r"(\d+|[一二两三四五六七八九十])\s*(?:位|个)?\s*(?:人|位)", text)
             if people:
-                req.adults = int(people.group(1))
+                req.adults = _number(people.group(1))
 
-    budget = re.search(r"(?:总?预算(?:为|是|约|控制在)?\s*)?[¥￥]?\s*(\d+(?:\.\d+)?)\s*(万|千)?\s*(元|人民币|RMB|美元|USD)", text, re.I)
+    budget, budget_currency = _extract_budget(text)
     if budget:
-        value = float(budget.group(1))
-        if budget.group(2) == "万":
-            value *= 10000
-        elif budget.group(2) == "千":
-            value *= 1000
-        req.budget = value
-        req.currency = "USD" if budget.group(3).upper() in ("美元", "USD") else "CNY"
+        req.budget = budget
+        req.currency = budget_currency
 
     for keyword in ("高铁", "飞机", "自驾", "公共交通", "打车", "步行优先"):
         if keyword in text:
@@ -159,11 +199,14 @@ def extract_trip_requirements(query: str, history: list | None = None,
     return req
 
 
-def clarification_for(missing: list[str]) -> str:
-    """生成一次性补槽提示，并给出用户可直接仿写的完整示例。"""
-    fields = "、".join(missing)
+def clarification_for(missing: list[str], destination: str = "") -> str:
+    """模型或检索不可用时的渐进式兜底：先给方向，再追问关键约束。"""
+    place = destination or "这个目的地"
     return (
-        f"为了生成可执行且能校验预算/路线的行程，还需要：{fields}。\n"
-        "请尽量一次补充，例如：从上海出发，2026年12月5日，3天，2位成人1位儿童，"
-        "总预算8000元；也可以补充交通偏好、酒店档次和饮食/无障碍要求。"
+        f"可以，先按第一次去{place}给你一个大众版参考：优先从城市代表性地标、"
+        "本地美食和一条周边特色路线中选择；如果安排 2～3 天，通常可以用一天认识核心城区、"
+        "一天体验最感兴趣的主题，再留半天到一天机动。这个只是选方向，不是最终可执行行程。\n\n"
+        "为了下一步把路线、交通和预算算得更贴合，你先告诉我两组信息就行："
+        "① 从哪里出发、准备什么时候去和大概玩几天；② 几个人、预算大概在哪个范围。"
+        f"目前还缺少：{'、'.join(missing)}。偏好可以之后再慢慢补。"
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import statistics
@@ -13,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from app.core.observability import trace_scope  # noqa: E402
+from app.core.failure_diagnosis import diagnose_agent_case  # noqa: E402
 from query_process.nodes.node_planner import route_and_plan  # noqa: E402
 from scripts.run_eval import build_run_metadata  # noqa: E402
 
@@ -39,6 +41,7 @@ def score_case(item: dict, result: dict | None, latency_s: float, usage: dict) -
         "rounds": int(metrics.get("rounds", 0) or 0),
         "tool_calls": int(metrics.get("tool_calls", 0) or 0),
         "fallback": bool(metrics.get("fallback", mode == "fallback")),
+        "fallback_reason": result.get("fallback_reason", ""),
         "review_pass": review.get("pass"),
         "evidence_ratio": (review.get("place_check") or {}).get("evidence_ratio"),
         "usage": usage,
@@ -49,6 +52,10 @@ def score_case(item: dict, result: dict | None, latency_s: float, usage: dict) -
         actual = set(result.get("missing_fields", []))
         row["clarify_correct"] = mode == "clarify" and expected.issubset(actual)
         row["task_success"] = row["clarify_correct"]
+        row["diagnosis"] = diagnose_agent_case(row) if not row["task_success"] else {
+            "stage": "none", "failure_type": "not_a_bad_case",
+            "evidence": "澄清行为符合预期", "next_action": "无需处理",
+        }
         return row
 
     meta = itinerary.get("meta") or {}
@@ -65,6 +72,7 @@ def score_case(item: dict, result: dict | None, latency_s: float, usage: dict) -
         mode == "plan", row["json_valid"], row["days_pass"], row["destination_pass"],
         row["budget_pass"], row["evidence_pass"], review.get("pass") is True,
     ])
+    row["diagnosis"] = diagnose_agent_case(row)
     return row
 
 
@@ -74,7 +82,7 @@ def aggregate(rows: list[dict]) -> dict:
     plan = [row for row in rows if row["expected_mode"] == "plan"]
     clarify = [row for row in rows if row["expected_mode"] == "clarify"]
     latencies = sorted(row["latency_s"] for row in rows)
-    return {
+    metrics = {
         "n": len(rows),
         "task_success_rate": round(sum(row["task_success"] for row in rows) / n, 4),
         "plan_success_rate": round(sum(row["task_success"] for row in plan) / len(plan), 4) if plan else None,
@@ -89,6 +97,11 @@ def aggregate(rows: list[dict]) -> dict:
         "p95_latency_s": latencies[min(int(len(latencies) * 0.95), len(latencies) - 1)],
         "total_tokens": sum(row["usage"].get("total_tokens", 0) for row in rows),
     }
+    metrics["failure_distribution"] = dict(Counter(
+        (row.get("diagnosis") or {}).get("failure_type", "unclassified")
+        for row in rows if (row.get("diagnosis") or {}).get("failure_type") != "not_a_bad_case"
+    ))
+    return metrics
 
 
 def main() -> None:

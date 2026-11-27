@@ -1,4 +1,4 @@
-# 智游智库 TravelAgent —— 基于 RAG 的旅游知识库智能问答系统
+# 乐享旅途 TravelAgent —— 基于 RAG 与 Agent 的智能旅行规划系统
 
 > 尚硅谷大模型项目实战《掌柜智库》旅游行业实战版。面向旅游场景（景点攻略 / 线路推荐 / 酒店信息 / 美食推荐 / 交通指南）的企业级 RAG 问答系统：**Milvus 混合检索（BGE-M3 稠密+稀疏）+ 多路召回 + RRF 融合 + 重排序 + 流式输出**。
 
@@ -108,14 +108,14 @@ travel-agent/
 uv sync
 
 # 2. 导入知识库（30 篇文档，BGE-M3 CPU 编码约 5~6 分钟，模型首次加载约 15s）
-python scripts/run_import.py
+uv run python scripts/run_import.py
 
 # 3. 启动 Web 服务
 uvicorn app.web.main:app --host 0.0.0.0 --port 8200
 # 浏览器打开 http://127.0.0.1:8200
 
 # 4. 命令行联调（可选）
-python scripts/chat_cli.py "三亚有哪些必去景点？"
+uv run python scripts/chat_cli.py "三亚有哪些必去景点？"
 ```
 
 > 💡 **Windows 一键启动**：双击根目录 `启动服务.bat`，自动检查知识库→（未导入则先导入）→启动服务→打开浏览器。
@@ -163,8 +163,9 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 
 - **联网搜索路（已激活）**：`node_web_search.py` 已实现并验证，`.env` 的 `MCP_DASHSCOPE_BASE_URL` 已填百炼 WebSearch MCP 地址。⚠️ **踩坑**：openai-agents SDK 的 `MCPServerStreamableHttp` 底层 mcp 库会先发 `server/discover`（协议 2026-07-28），而百炼网关 BaiLianMcpServer 只支持到 2024-11-05，遇未知方法直接 500（空响应体），故该节点改用手写轻量 MCP 客户端（`initialize` → `tools/call`，锁定 2024-11-05 协议 + httpx 同步调用），稳定可控。
 - **图片语义化激活（已激活）**：`node_md_img.py` 已实现并验证，`.env` 的 `OSS_*` 四件套（endpoint/accessKey/secret/bucket）已填 `oss-cn-beijing.aliyuncs.com`/`huangyin2004`；当前旅游数据无图，节点扫描为空自动跳过。
-- 后台管理与知识库管理页面；文档增量更新（当前全量重建）；
-- 权限控制与多租户；行程规划 Agent（qwen-flash function calling）；
+- **后台管理、知识库管理与增量更新（已完成）**：按文件 hash 识别新增/变更/缺失，支持租户内重建；
+- **权限与多租户（已完成并启用）**：JWT、RBAC、会话/任务归属、SQLite 复合主键和 Milvus 强制 tenant 过滤；
+- **行程规划 Agent（已完成）**：qwen-flash function calling + 调用预算、重复调用和无进展保护；
 - MongoDB 换回（多实例/分布式会话历史）；切回 Milvus 服务器版：`MILVUS_DB_PATH` 改为 `http://<host>:19530` 即可。
 
 ## 八、升级版新增（2026-10-18：评估实验体系 + Agent 化 + 需求扩展 + Vue 前端）
@@ -185,8 +186,11 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 - 工具池：search_kb（复用检索链）/ web_search（手写 MCP）/ get_weather（**真实 Open-Meteo API**，5日预报无需key）/ plan_itinerary（结构化行程 JSON）；
 - 每次运行使用请求级工具上下文，tenant/citations/evidence 不再是模块全局变量；并发 Agent 不会串请求或串租户。
 - 规划前确定性检查出发地、目的地、日期、天数、成人/儿童/老人、总预算/币种；缺槽进入可恢复澄清，不再默认成都。
+- 对代订、付款、退改等真实交易请求返回 `approval_required`，只提供候选方案和人工操作清单；信息咨询不误拦截，系统不会声称已完成外部交易。
+- 普通 RAG 回答启用上下文字符预算和生成后证据守卫：无证据直接拒答，未被问题或证据支持的价格/时间/距离数字在展示前隐藏，引用来源由服务端按实际上下文重建。
+- 请求 Trace 记录检索健康度、工具结果状态、生成守卫和降级原因；离线 bad case 自动归因到改写、召回、融合/重排、生成、引用、工具或规划阶段。
 - 运行状态和检查点落 SQLite（`data/agent_runs.db`），SSE 实时发送轮次/工具进度和完整 Token 分类账；支持查询、继续和 `POST /api/agent/runs/{run_id}/cancel` 中途取消。
-- 手写 while 循环最多 4 轮，超限/失败/超时显式记录降级；`node_review.py` 确定性检查天数、时间顺序、预算与证据覆盖，LLM 结合约束和证据复核，调用失败时 fail-closed。
+- 手写工具循环默认最多 4 轮、8 次工具调用；相同工具与参数最多执行 2 次，并检测连续相同结果。单工具默认 45 秒、单任务默认 180 秒，超限/重复/无进展/失败均显式记录并降级；相关参数可通过 `AGENT_MAX_ROUNDS`、`AGENT_MAX_TOOL_CALLS`、`AGENT_MAX_SAME_TOOL_CALLS`、`AGENT_MAX_NO_PROGRESS`、`AGENT_TOOL_TIMEOUT_SECONDS`、`AGENT_TIMEOUT_SECONDS` 调整。`node_review.py` 确定性检查天数、时间顺序、预算与证据覆盖，LLM 结合约束和证据复核，调用失败时 fail-closed。
 
 ### 8.3 需求扩展六项（尚硅谷需求说明第 6 节）
 
@@ -194,7 +198,7 @@ python scripts/chat_cli.py "三亚有哪些必去景点？"
 |---|---|---|
 | 管理页 + Vue 前端 | `app/web/frontend/`（Vue3+Vite，聊天/登录/管理三页），构建产物挂载 static/ | `npm run build`；管理闭环可用 |
 | 增量更新 | file_hash(sha256) 登记表 + 增量扫描（新增/变更/缺失标记），变更替换幂等 | `/api/import {"rebuild":false}` |
-| 权限与多租户 | JWT 双令牌（access 2h + refresh 7d 落库可吊销/旋转）、httpOnly Cookie + Bearer 兼容、CSRF Origin 校验、RBAC(admin/user)、tenant_id 行级隔离（Milvus expr + 会话过滤） | `AUTH_ENABLED=1` 验收；种子管理员 .env |
+| 权限与多租户 | JWT 双令牌（access 2h + refresh 7d 落库可吊销/旋转）、httpOnly Cookie + Bearer 兼容、CSRF Origin 校验、RBAC(admin/user)、tenant_id 行级隔离（Milvus expr + 会话/登记/任务过滤） | `AUTH_ENABLED=1`、`MULTI_TENANT_ENABLED=1`；8/8 Case 与真实 Milvus Lite 回归通过 |
 | 行程规划 + 推荐 | Agent 规划 → `itinerary` SSE 事件 → 行程卡片；`GET /api/recommend` 规则型推荐（非协同过滤） | 规划类问题冒烟 |
 | 视频检索 | srt/txt 时间轴切片（start/end/video_title/scenic_area），citations 扩展时间轴 | `VIDEO_RETRIEVAL_ENABLED=1` + `data/docs/video_samples/` 样例 |
 | 多模态检索 | 图片→vl 描述+OSS URL 入库，命中返回 `image_citations` 事件 | `MULTIMODAL_ENABLED=1` + `data/docs/image_samples/` 样例（**真实照片**，来源 Unsplash，VL 模型 qwen3-vl-plus 描述带地点上下文） |

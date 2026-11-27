@@ -7,7 +7,9 @@ async function request(url, options = {}, retried = false) {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   })
-  if (resp.status === 401 && !retried && !url.startsWith('/api/auth/')) {
+  // /auth/me 也允许刷新一次，确保 access 过期但 refresh 有效时路由守卫不会误判为已退出。
+  const refreshable = !url.startsWith('/api/auth/') || url === '/api/auth/me'
+  if (resp.status === 401 && !retried && refreshable) {
     const r = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' })
     if (r.ok) return request(url, options, true) // 刷新成功，重放原请求
   }
@@ -31,8 +33,8 @@ export const api = {
 
   /** 登录并让浏览器接收认证 Cookie。 */
   login: (username, password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
-  /** 创建账号；角色参数由注册页显式提供。 */
-  register: (username, password, role = 'user') => request('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password, role }) }),
+  /** 公开注册只创建普通用户；角色由服务端授权，客户端不能指定。 */
+  register: (username, password) => request('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password }) }),
   /** 吊销 refresh token 并清除 Cookie。 */
   logout: () => request('/api/auth/logout', { method: 'POST' }),
   /** 探测当前登录态；未登录时转换为 null 便于页面初始化。 */
@@ -81,7 +83,9 @@ export async function streamChat(query, sessionId, handlers = {}, agentRunId = '
   if (!resp.ok || !resp.body) {
     let detail = resp.statusText
     try { detail = (await resp.json()).detail || detail } catch (e) { /* ignore */ }
-    throw new Error(detail)
+    const err = new Error(detail)
+    err.status = resp.status
+    throw err
   }
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()

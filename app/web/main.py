@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import threading
+import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 
@@ -18,15 +19,22 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.conf.settings import settings, BASE_DIR
-from app.core.llm_client import chat_stream
+from app.core.failure_diagnosis import retrieval_snapshot
+from app.core.llm_client import LLMServiceError, chat_detailed, chat_stream
 from app.core.logger import logger
-from app.core.observability import trace_scope, trace_span
+from app.core.observability import record_event, trace_scope, trace_span
 from app.utils import agent_run_store, history_store, sse_utils, task_utils
 from app.utils import auth_store, kb_registry
+from app.utils.tenant_utils import TenantIsolationError, validate_multi_tenant_settings
 from app.web.deps import (check_csrf, current_tenant, get_current_user, require_admin)
 from app.web import auth_routes
 from query_process.graph import run_retrieval
-from query_process.nodes.node_answer import build_answer_messages
+from query_process.nodes.node_answer import (
+    build_answer_messages,
+    filter_citations_for_context,
+    finalize_grounded_answer,
+    select_context,
+)
 
 
 @asynccontextmanager
@@ -36,6 +44,8 @@ async def lifespan(app: FastAPI):
     避免首个问答请求承担 ~24s 的模型冷启动开销（torch 模型加载 + 推理预热），
     让第一个问题也能秒级响应。
     """
+    validate_multi_tenant_settings()
+
     def _warmup():
         """在守护线程预热模型和集合；失败只影响首请求延迟，不阻止服务启动。"""
         try:
@@ -55,13 +65,22 @@ async def lifespan(app: FastAPI):
         auth_store.seed_admin()
     except Exception as e:  # noqa: BLE001
         logger.warning("管理员播种失败：{}", e)
-    yield
-    logger.info("服务关闭")
+    try:
+        yield
+    finally:
+        from app.clients import milvus_store
+        milvus_store.close_client()
+        logger.info("服务关闭：Milvus 客户端已释放")
 
 
-app = FastAPI(title="智游智库 - 旅游知识库 RAG 问答系统", version="2.0.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
-                   allow_credentials=True)
+app = FastAPI(title="乐享旅途 - AI 智能旅行规划系统", version="2.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.TRUSTED_ORIGINS),
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+    allow_credentials=True,
+)
 app.include_router(auth_routes.router)
 
 
@@ -160,28 +179,31 @@ def start_import(req: ImportRequest, request: Request,
     docs = load_documents(tenant_id=tenant)
     if not docs:
         raise HTTPException(400, f"数据目录为空：{settings.DOCS_DIR}")
-    task_id = task_utils.create_task(len(docs))
+    task_id = task_utils.create_task(len(docs), tenant_id=tenant, user_id=str(user["id"]))
     threading.Thread(target=_do_import, args=(task_id, req.rebuild, tenant), daemon=True).start()
     return {"task_id": task_id, "mode": "rebuild" if req.rebuild else "incremental", "tenant_id": tenant}
 
 
 @app.get("/api/import/{task_id}")
-def import_status(task_id: str):
-    """返回内存中的导入进度；进程重启后的旧任务 ID 会返回 404。"""
-    task = task_utils.get_task(task_id)
+def import_status(task_id: str, user: dict = Depends(require_admin),
+                  tenant: str = Depends(current_tenant)):
+    """返回当前租户、当前管理员创建的导入任务；越权统一表现为不存在。"""
+    task = task_utils.get_task(task_id, tenant_id=tenant, user_id=str(user["id"]))
     if not task:
-        raise HTTPException(404, "任务不存在")
+        raise HTTPException(404, "任务不存在或无权访问")
     return task
 
 
 @app.get("/api/kb/status")
-def kb_status():
-    """知识库概览：切片数（前端判断是否需要先导入）。未登录可访问（需求允许）。"""
+def kb_status(tenant: str = Depends(current_tenant)):
+    """返回当前租户的知识库切片数；认证开启时未登录请求返回 401。"""
     try:
         from app.clients import milvus_store
-        return {"chunks": milvus_store.count_chunks()}
+        return {"tenant_id": tenant, "chunks": milvus_store.count_chunks(tenant)}
+    except TenantIsolationError as e:
+        raise HTTPException(503, str(e)) from e
     except Exception:  # noqa: BLE001
-        return {"chunks": 0}
+        return {"tenant_id": tenant, "chunks": 0}
 
 
 @app.post("/api/chat")
@@ -199,7 +221,15 @@ async def chat(req: ChatRequest, request: Request,
         with trace_scope("web_chat", {"session_id": session_id, "tenant_id": tenant}, persist=True) as run_trace:
           try:
             # 只有行程规划进入 Agent；普通问答返回 None 后继续固定 RAG 路径。
-            history = history_store.get_history(session_id)
+            history = history_store.get_history(
+                session_id,
+                user_id=user["id"] if settings.AUTH_ENABLED else None,
+                tenant_id=tenant,
+            )
+            # 先读取旧历史，再立即持久化本轮用户消息并通知前端。即使模型仍在生成或失败，
+            # 新会话也应马上出现在侧栏，且当前问题不会重复进入本轮历史上下文。
+            history_store.add_message(session_id, "user", query, user_id=user["id"], tenant_id=tenant)
+            yield sse_utils.event_start(session_id, query, query)
             plan_result = None
             agent_run_id = ""
             if settings.AGENT_ENABLED:
@@ -248,10 +278,11 @@ async def chat(req: ChatRequest, request: Request,
                         yield sse_utils.event_status(progress_queue.get_nowait())
                 if plan_result:
                     status = {
-                        "clarify": "awaiting_input", "plan": "completed",
+                        "clarify": "awaiting_input", "discover": "awaiting_input", "plan": "completed",
+                        "approval_required": "awaiting_approval",
                         "fallback": "fallback", "cancelled": "cancelled",
                     }.get(plan_result.get("mode"), "failed")
-                    if plan_result.get("mode") == "clarify":
+                    if plan_result.get("mode") in {"clarify", "discover"}:
                         checkpoint_data = {
                             "intent": plan_result.get("intent", {}),
                             "missing_fields": plan_result.get("missing_fields", []),
@@ -267,8 +298,6 @@ async def chat(req: ChatRequest, request: Request,
 
             if plan_result is not None and plan_result.get("mode") != "fallback":
                 # ---- Agent 规划路径：citations + 行程JSON + 分块推送答案（前端协议不变）----
-                history_store.add_message(session_id, "user", query, user_id=user["id"], tenant_id=tenant)
-                yield sse_utils.event_start(session_id, query, query)
                 yield sse_utils.event_citations(plan_result.get("citations", []))
                 if plan_result.get("itinerary"):
                     yield sse_utils.event_itinerary(plan_result["itinerary"])
@@ -294,42 +323,88 @@ async def chat(req: ChatRequest, request: Request,
             # 1. 检索前半程（LangGraph：改写->确认->三路召回->RRF->重排）——原有固定流水线
             with trace_span("rag_retrieval"):
                 state = await asyncio.to_thread(run_retrieval, query, session_id, history, tenant)
-            history_store.add_message(session_id, "user", query, user_id=user["id"], tenant_id=tenant)
-
+            retrieval_report = retrieval_snapshot(state)
+            record_event(
+                "retrieval_quality",
+                retrieval_report,
+                severity="warning" if retrieval_report["status"] != "healthy" else "info",
+            )
             # 1.5 澄清追问短路：主体确认"有候选但未确信"，直接返回反问话术（对齐原版交互闭环）
             clarify = state.get("clarify_question", "")
             if clarify:
                 history_store.add_message(session_id, "assistant", clarify,
                                           user_id=user["id"], tenant_id=tenant)
-                yield sse_utils.event_start(session_id, query, state.get("rewritten_query", query))
                 yield sse_utils.event_token(clarify)
                 yield sse_utils.event_metrics({"mode": "clarify", "trace": run_trace.summary()})
                 yield sse_utils.event_done(session_id)
                 return
 
-            yield sse_utils.event_start(session_id, query, state.get("rewritten_query", query))
-            yield sse_utils.event_citations(state.get("citations", []))
+            answer_context = select_context(state.get("context", []))
+            answer_citations = filter_citations_for_context(state.get("citations", []), answer_context)
+            yield sse_utils.event_citations(answer_citations)
             # 图片引用使用独立事件，避免改变普通 citations 的前端契约。
             if state.get("image_citations"):
                 yield sse_utils.event_image_citations(state["image_citations"])
 
             # 2. 流式生成答案
-            messages = build_answer_messages(query, state.get("context", []), state.get("history", []))
-            answer_parts = []
-            async for token in chat_stream(messages, purpose="answer"):
-                answer_parts.append(token)
-                yield sse_utils.event_token(token)
-            history_store.add_message(session_id, "assistant", "".join(answer_parts),
-                                      json.dumps(state.get("citations", []), ensure_ascii=False),
+            messages = build_answer_messages(query, answer_context, state.get("history", []))
+            answer_guard = {"status": "disabled"}
+            if settings.ANSWER_GUARD_ENABLED:
+                # 稳定性优先：完整生成后先做确定性证据守卫，再分块发送，避免错误内容已展示才发现。
+                raw_answer, _usage = await asyncio.to_thread(chat_detailed, messages, purpose="answer")
+                final_answer, answer_guard = finalize_grounded_answer(
+                    query, raw_answer, answer_context, answer_citations
+                )
+                record_event(
+                    "answer_grounding_guard",
+                    answer_guard,
+                    severity="warning" if answer_guard["status"] != "passed" else "info",
+                )
+                for i in range(0, len(final_answer), 24):
+                    yield sse_utils.event_token(final_answer[i:i + 24])
+            else:
+                answer_parts = []
+                async for token in chat_stream(messages, purpose="answer"):
+                    answer_parts.append(token)
+                    yield sse_utils.event_token(token)
+                final_answer = "".join(answer_parts)
+            history_store.add_message(session_id, "assistant", final_answer,
+                                      json.dumps(answer_citations, ensure_ascii=False),
                                       user_id=user["id"], tenant_id=tenant)
             fallback_metrics = plan_result.get("metrics", {}) if plan_result else {}
             if agent_run_id:
                 fallback_metrics["agent_run_id"] = agent_run_id
-            yield sse_utils.event_metrics({**fallback_metrics, "mode": "rag", "trace": run_trace.summary()})
+            yield sse_utils.event_metrics({
+                **fallback_metrics,
+                "mode": "rag",
+                "quality": {"retrieval": retrieval_report, "answer_guard": answer_guard},
+                "trace": run_trace.summary(),
+            })
             yield sse_utils.event_done(session_id)
-          except Exception as e:  # noqa: BLE001
-            logger.error("问答链路异常：{}", e)
-            yield sse_utils.event_error(f"服务内部错误：{e}")
+          except LLMServiceError as exc:
+            error_id = uuid.uuid4().hex[:12]
+            logger.error(
+                "问答链路模型异常 error_id={} code={} retryable={} detail={}",
+                error_id,
+                exc.code,
+                exc.retryable,
+                exc.internal_detail,
+            )
+            yield sse_utils.event_error(
+                exc.user_message,
+                code=exc.code,
+                retryable=exc.retryable,
+                error_id=error_id,
+            )
+          except Exception:  # noqa: BLE001
+            error_id = uuid.uuid4().hex[:12]
+            logger.exception("问答链路未处理异常 error_id={}", error_id)
+            yield sse_utils.event_error(
+                "服务暂时不可用，请稍后重试。",
+                code="INTERNAL_ERROR",
+                retryable=True,
+                error_id=error_id,
+            )
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -448,9 +523,9 @@ def admin_kb_delete(file_title: str, request: Request, user: dict = Depends(requ
 
 
 @app.get("/api/admin/tasks")
-def admin_tasks(user: dict = Depends(require_admin)):
-    """导入任务历史（task_utils 内存态，重启清空——文档如实说明）。"""
-    return task_utils.list_tasks()
+def admin_tasks(user: dict = Depends(require_admin), tenant: str = Depends(current_tenant)):
+    """当前租户、当前管理员的导入任务历史（内存态，重启清空）。"""
+    return task_utils.list_tasks(tenant_id=tenant, user_id=str(user["id"]))
 
 
 # ---------- 静态页面（Vue3+Vite 构建产物挂载） ----------

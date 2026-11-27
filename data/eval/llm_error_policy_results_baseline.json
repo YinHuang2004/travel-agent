@@ -1,0 +1,24 @@
+{
+  "experiment": "LLM 供应商异常泄漏修复前基线",
+  "recorded_at": "2026-11-25T16:53:21+08:00",
+  "runtime": "Windows PowerShell / uv / local FastAPI + Vite",
+  "model": "deepseek-v4.1-flash-1017",
+  "real_external_call": {
+    "performed_in_this_experiment": false,
+    "evidence_origin": "用户在本地运行期间的真实外部服务调用截图与日志",
+    "observed_status": 403,
+    "observed_provider_code": "insufficient_quota",
+    "evidence_file": "data/eval/evidence/llm_provider_error_exposure_20261125.png",
+    "evidence_sha256": "51FA236F935B178E502CC22B004AFA9747E71FA961330BCF51C4C1E28DEA0658",
+    "sensitive_values": "不写入结果文件；供应商 request_id 仅存在于原始截图"
+  },
+  "deterministic_reproduction": {
+    "external_service_called": false,
+    "injected_exception": "RuntimeError: Error code: 403 - insufficient_quota - request_id: <synthetic>",
+    "actual_sse_message": "服务内部错误：Error code: 403 - insufficient_quota - request_id: <synthetic>",
+    "provider_detail_exposed": true,
+    "baseline_passed": false
+  },
+  "earliest_signal": "后端同一永久性 403 进行指数退避重试；随后把异常字符串拼入 SSE error.message",
+  "notes": "这是修复前基线；确定性复现使用预置异常，不是新的真实模型调用。"
+}

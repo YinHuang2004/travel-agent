@@ -1,0 +1,21 @@
+{
+  "case_id": "csrf-origin-vite-proxy-001",
+  "phase": "fixed",
+  "timestamp": "2026-11-25T16:23:10+08:00",
+  "model": "not_applicable",
+  "run_mode": "unit tests plus live Vite-to-FastAPI proxy probes",
+  "external_service_call": false,
+  "results": {
+    "same_case_direct_check": "allowed",
+    "trusted_127_proxy_login_status": 401,
+    "trusted_localhost_proxy_login_status": 401,
+    "untrusted_proxy_login_status": 403,
+    "trusted_cors_preflight_status": 200,
+    "trusted_cors_allow_origin": "http://127.0.0.1:5173",
+    "untrusted_cors_preflight_status": 400,
+    "untrusted_cors_allow_origin": null,
+    "pytest": "23 passed in 6.49s",
+    "frontend_build": "vite v6.4.4, 38 modules transformed, success"
+  },
+  "passed": true
+}

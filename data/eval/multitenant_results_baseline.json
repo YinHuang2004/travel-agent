@@ -1,0 +1,92 @@
+{
+  "experiment": "多租户强隔离边界",
+  "phase": "baseline",
+  "recorded_at": "2026-11-24T13:54:05+08:00",
+  "run_mode": "本地确定性代码契约与临时 SQLite 实验",
+  "python": "3.11.15",
+  "model": "不适用",
+  "external_service_called": false,
+  "summary": {
+    "passed": 0,
+    "total": 8
+  },
+  "results": [
+    {
+      "case_id": "MT-001",
+      "passed": false,
+      "actual": {
+        "default_filter_skipped": true
+      },
+      "failure_criteria": "default 租户跳过 tenant_id 过滤"
+    },
+    {
+      "case_id": "MT-002",
+      "passed": false,
+      "actual": {
+        "fail_closed_error": false,
+        "fail_open_warning": true
+      },
+      "failure_criteria": "仅告警并继续无租户过滤检索"
+    },
+    {
+      "case_id": "MT-003",
+      "passed": false,
+      "actual": {
+        "tenant_scoped_chunk_id": false
+      },
+      "failure_criteria": "切片 ID 只由 file_title 和 part 组成"
+    },
+    {
+      "case_id": "MT-004",
+      "passed": false,
+      "actual": {
+        "tenant_a": {
+          "file_title": "攻略.md",
+          "tenant_id": "tenant-a",
+          "file_hash": "hash-b",
+          "path": "b/攻略.md",
+          "chunk_count": 2,
+          "status": "active",
+          "updated_at": "2026-11-24T13:54:05"
+        },
+        "tenant_b": null
+      },
+      "failure_criteria": "file_title 单列主键导致覆盖或串租户"
+    },
+    {
+      "case_id": "MT-005",
+      "passed": false,
+      "actual": {
+        "task_model_scoped": false,
+        "task_api_scoped": false
+      },
+      "failure_criteria": "任务对象无租户/用户归属或状态接口未鉴权"
+    },
+    {
+      "case_id": "MT-006",
+      "passed": false,
+      "actual": {
+        "kb_status_tenant_scoped": false
+      },
+      "failure_criteria": "未认证返回全局 row_count"
+    },
+    {
+      "case_id": "MT-007",
+      "passed": false,
+      "actual": {
+        "invariant_defined": false,
+        "startup_check": false
+      },
+      "failure_criteria": "匿名 admin/default 模式继续启动"
+    },
+    {
+      "case_id": "MT-008",
+      "passed": false,
+      "actual": {
+        "validation_defined": false,
+        "validation_used": false
+      },
+      "failure_criteria": "未经校验进入文件路径或 Milvus 表达式"
+    }
+  ]
+}

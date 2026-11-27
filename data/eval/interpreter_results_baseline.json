@@ -1,0 +1,17 @@
+{
+  "case_id": "interpreter-project-identity-001",
+  "phase": "baseline",
+  "timestamp": "2026-11-25T15:31:41+08:00",
+  "model": "not_applicable",
+  "run_command": ".venv\\Scripts\\python.exe scripts\\check_interpreter_consistency.py",
+  "external_service_call": false,
+  "exit_code": 1,
+  "observed": {
+    "python_executable": "D:\\pythonproj\\travel_agent\\.venv\\Scripts\\python.exe",
+    "python_version": "3.11.15",
+    "stale_runtime_file_count": 11,
+    "venv_prompt_is_travel_agent": false,
+    "ide_uses_travel_agent_sdk": false,
+    "no_stale_runtime_identity": false
+  }
+}

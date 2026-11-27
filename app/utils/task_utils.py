@@ -9,12 +9,14 @@ _tasks: Dict[str, Dict] = {}
 _lock = threading.Lock()
 
 
-def create_task(total_files: int) -> str:
-    """建立内存导入任务并返回短 ID；任务状态仅在当前服务进程内有效。"""
+def create_task(total_files: int, tenant_id: str = "default", user_id: str = "0") -> str:
+    """建立带租户和所有者归属的内存导入任务并返回短 ID。"""
     task_id = f"import_{uuid.uuid4().hex[:8]}"
     with _lock:
         _tasks[task_id] = {
             "task_id": task_id,
+            "tenant_id": tenant_id,
+            "user_id": str(user_id),
             "status": "running",          # running / success / failed
             "total": total_files,
             "processed": 0,
@@ -66,14 +68,22 @@ def finish_task(task_id: str, status: str) -> None:
         task["finished_at"] = time.time()
 
 
-def get_task(task_id: str) -> Optional[Dict]:
-    """返回任务快照，避免调用方直接修改共享字典。"""
+def get_task(task_id: str, tenant_id: str = "", user_id: str = "") -> Optional[Dict]:
+    """返回任务快照；提供租户或用户时必须同时满足归属条件。"""
     with _lock:
         task = _tasks.get(task_id)
+        if task and tenant_id and task.get("tenant_id") != tenant_id:
+            return None
+        if task and user_id and task.get("user_id") != str(user_id):
+            return None
         return dict(task) if task else None
 
 
-def list_tasks() -> List[Dict]:
-    """返回所有任务的浅拷贝快照，供管理接口展示。"""
+def list_tasks(tenant_id: str = "", user_id: str = "") -> List[Dict]:
+    """按租户和所有者列出任务；空条件仅供进程内诊断。"""
     with _lock:
-        return [dict(t) for t in _tasks.values()]
+        return [
+            dict(task) for task in _tasks.values()
+            if (not tenant_id or task.get("tenant_id") == tenant_id)
+            and (not user_id or task.get("user_id") == str(user_id))
+        ]
