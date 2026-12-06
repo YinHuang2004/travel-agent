@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """节点6-组装生成上下文 + 答案消息构建（流式生成由 Web 层执行，本模块保证 CLI/HTTP 复用同一份 Prompt）。"""
+import itertools
 import os
 import re
 
@@ -81,8 +82,9 @@ _NUMERIC_FACT_RE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:元|块钱|人民币|美元|公里|千米|km|KM|分钟|小时|天|点|℃|度|%|折)"
 )
 _INTERNAL_PROCESS_RE = re.compile(
-    r"知识库|参考知识|我刚检索|检索(?:结果|到|了|工具)?|工具调用|搜索工具|"
-    r"RAG|知识库证据|系统提示|内部资料|可靠条目|我不会给你"
+    # 只匹配"实现叙述"（向用户描述系统内部工作方式），不匹配偶然出现"检索/知识库"字样的正常建议。
+    r"我刚?(?:检索|搜索)(?:了|到|过)?|(?:根据|基于|按照|通过)(?:知识库|检索|搜索)(?:结果|到的?|的)?(?:内容|资料|证据)?"
+    r"|工具调用|搜索工具|RAG|知识库证据|系统提示|内部资料|可靠条目|我不会给你"
 )
 _PUBLIC_UNCERTAINTY_NOTE = (
     "先给你一个大众版参考；具体价格、班次、营业时间和预订信息请以官方实时信息为准。"
@@ -117,6 +119,75 @@ def _normalize_fact_text(text: str) -> str:
     return re.sub(r"\s+", "", text).lower()
 
 
+# 数字 + 可选单位的提取，单位用于约束算术推导、降低跨单位巧合匹配。
+_NUMBER_UNIT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(元|块钱|人民币|美元|公里|千米|km|分钟|小时|天|℃|度|%|折)?"
+)
+
+
+def _unit_category(unit_text: str) -> str:
+    """把原始单位归并为类别，同类别数字才能做加减。"""
+    if any(key in unit_text for key in ("元", "块钱", "人民币", "美元")):
+        return "money"
+    if any(key in unit_text for key in ("公里", "千米", "km")):
+        return "distance"
+    if "小时" in unit_text or "分钟" in unit_text:
+        return "time"
+    if "天" in unit_text:
+        return "day"
+    if "℃" in unit_text or "度" in unit_text:
+        return "temp"
+    if "%" in unit_text or "折" in unit_text:
+        return "percent"
+    return "other"
+
+
+def _collect_evidence_numbers(text: str) -> tuple[dict, list]:
+    """从证据文本提取数字，返回 (按类别分组, 去重全量列表)。"""
+    by_category: dict[str, list] = {}
+    all_numbers: list = []
+    for match in _NUMBER_UNIT_RE.finditer(str(text)):
+        value = float(match.group(1))
+        category = _unit_category(match.group(2) or "")
+        by_category.setdefault(category, []).append(value)
+        all_numbers.append(value)
+    # 去重并限制规模，避免组合爆炸。
+    all_numbers = list(dict.fromkeys(all_numbers))[:20]
+    return by_category, all_numbers
+
+
+def _fact_derivable(claim: str, numbers_by_category: dict, all_numbers: list) -> bool:
+    """判断 claim 数值能否由证据数字算术推导：同单位子集和/差，或跨单位乘除。
+
+    典型场景：总价 = 分项之和、人均 = 总价 / 人数、合计 = 人均 × 人数。
+    """
+    target_match = re.search(r"\d+(?:\.\d+)?", claim)
+    if not target_match:
+        return False
+    target = float(target_match.group())
+    tolerance = max(0.5, target * 0.01)
+
+    def close(value: float) -> bool:
+        return abs(value - target) <= tolerance
+
+    same_unit = numbers_by_category.get(_unit_category(claim), [])
+    # 同单位子集和（1~4 个加数，且加数不超过目标）。
+    candidates = [value for value in dict.fromkeys(same_unit) if value <= target + tolerance][:12]
+    for size in range(1, min(4, len(candidates)) + 1):
+        for combo in itertools.combinations(candidates, size):
+            if close(sum(combo)):
+                return True
+    # 同单位两两之差。
+    for a, b in itertools.combinations(list(dict.fromkeys(same_unit))[:12], 2):
+        if close(abs(a - b)):
+            return True
+    # 跨单位乘除（人均 × 人数、总价 / 人数等）。
+    for a, b in itertools.combinations(all_numbers, 2):
+        if close(a * b) or (b and close(a / b)) or (a and close(b / a)):
+            return True
+    return False
+
+
 def finalize_grounded_answer(query: str, answer: str, context: list, citations: list) -> tuple[str, dict]:
     """在回答展示前执行确定性守卫，并由服务端重建可信来源行。
 
@@ -136,11 +207,24 @@ def finalize_grounded_answer(query: str, answer: str, context: list, citations: 
     support_text = _normalize_fact_text(
         str(query) + "\n" + "\n".join(str(row.get("content", "")) for row in context)
     )
+    numbers_by_category, all_numbers = _collect_evidence_numbers(support_text)
     segments = re.split(r"(?<=[。！？；\n])", clean_answer)
     kept, unsupported = [], []
+
+    def _fact_supported(claim: str) -> bool:
+        """事实短语必须在证据中逐字出现，且数字边界完整（“2天”不得命中“12天”）。"""
+        fact = _normalize_fact_text(claim)
+        return re.search(r"(?<!\d)" + re.escape(fact) + r"(?!\d)", support_text) is not None
+
+    # 守卫顺序：先要求逐字证据，逐字不满足时再放行"算术可推导"（分项之和、人均乘除），
+    # 既保留无证据数字绝不放行，又减少对合理推导数字的误删。
     for segment in segments:
         claims = _NUMERIC_FACT_RE.findall(segment)
-        missing = [claim for claim in claims if _normalize_fact_text(claim) not in support_text]
+        missing = [
+            claim for claim in claims
+            if not _fact_supported(claim)
+            and not _fact_derivable(claim, numbers_by_category, all_numbers)
+        ]
         if missing:
             unsupported.extend(missing)
             continue

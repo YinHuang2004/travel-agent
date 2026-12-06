@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.conf.settings import settings, BASE_DIR
 from app.core.failure_diagnosis import retrieval_snapshot
@@ -28,6 +28,9 @@ from app.utils import auth_store, kb_registry
 from app.utils.tenant_utils import TenantIsolationError, validate_multi_tenant_settings
 from app.web.deps import (check_csrf, current_tenant, get_current_user, require_admin)
 from app.web import auth_routes
+from app.web.rate_limit import limiter
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from query_process.graph import run_retrieval
 from query_process.nodes.node_answer import (
     build_answer_messages,
@@ -82,12 +85,15 @@ app.add_middleware(
     allow_credentials=True,
 )
 app.include_router(auth_routes.router)
+# 注册限流：slowapi 通过 app.state.limiter 取实例，超限统一转 429 响应。
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 class ChatRequest(BaseModel):
-    query: str
-    session_id: str = ""
-    agent_run_id: str = ""  # 非空时继续同一个已暂停/澄清的 Agent 任务
+    query: str = Field(min_length=1, max_length=4000)
+    session_id: str = Field(default="", max_length=128)
+    agent_run_id: str = Field(default="", max_length=128)  # 非空时继续同一个已暂停/澄清的 Agent 任务
 
 
 class ImportRequest(BaseModel):
@@ -171,6 +177,7 @@ def _do_import(task_id: str, rebuild: bool, tenant_id: str) -> None:
 
 
 @app.post("/api/import")
+@limiter.limit(settings.RATE_LIMIT_IMPORT)
 def start_import(req: ImportRequest, request: Request,
                  user: dict = Depends(require_admin), tenant: str = Depends(current_tenant)):
     """启动知识库导入（异步任务，通过 /api/import/{task_id} 轮询状态）。RBAC：仅 admin。"""
@@ -179,7 +186,12 @@ def start_import(req: ImportRequest, request: Request,
     docs = load_documents(tenant_id=tenant)
     if not docs:
         raise HTTPException(400, f"数据目录为空：{settings.DOCS_DIR}")
-    task_id = task_utils.create_task(len(docs), tenant_id=tenant, user_id=str(user["id"]))
+    try:
+        task_id = task_utils.create_task(
+            len(docs), tenant_id=tenant, user_id=str(user["id"]), exclusive=True,
+        )
+    except task_utils.TaskAlreadyRunningError as exc:
+        raise HTTPException(409, "当前租户已有导入任务运行中，请等待完成后再试") from exc
     threading.Thread(target=_do_import, args=(task_id, req.rebuild, tenant), daemon=True).start()
     return {"task_id": task_id, "mode": "rebuild" if req.rebuild else "incremental", "tenant_id": tenant}
 
@@ -202,11 +214,13 @@ def kb_status(tenant: str = Depends(current_tenant)):
         return {"tenant_id": tenant, "chunks": milvus_store.count_chunks(tenant)}
     except TenantIsolationError as e:
         raise HTTPException(503, str(e)) from e
-    except Exception:  # noqa: BLE001
-        return {"tenant_id": tenant, "chunks": 0}
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("读取知识库状态失败 tenant={}", tenant)
+        raise HTTPException(503, "知识库状态暂不可用") from exc
 
 
 @app.post("/api/chat")
+@limiter.limit(settings.RATE_LIMIT_CHAT)
 async def chat(req: ChatRequest, request: Request,
                user: dict = Depends(get_current_user), tenant: str = Depends(current_tenant)):
     """建立问答 SSE 流，并在同一请求内完成权限、追踪和会话持久化。"""
@@ -352,6 +366,8 @@ async def chat(req: ChatRequest, request: Request,
             if settings.ANSWER_GUARD_ENABLED:
                 # 稳定性优先：完整生成后先做确定性证据守卫，再分块发送，避免错误内容已展示才发现。
                 raw_answer, _usage = await asyncio.to_thread(chat_detailed, messages, purpose="answer")
+                # 守卫必须校验模型实际看到的同一份上下文，避免被预算裁掉的证据
+                # 仍替答案背书，同时保证引用、生成与校验三者口径一致。
                 final_answer, answer_guard = finalize_grounded_answer(
                     query, raw_answer, answer_context, answer_citations
                 )

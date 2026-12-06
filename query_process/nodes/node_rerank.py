@@ -10,6 +10,7 @@ from typing import List
 from app.clients.siliconflow_rerank import rerank
 from app.conf.settings import settings
 from app.core.logger import logger
+from app.core.observability import record_event
 from query_process.state import QueryState
 
 
@@ -23,6 +24,9 @@ def rerank_nodes(state: QueryState) -> dict:
                      top_n=min(len(fused), settings.RERANK_TOP_K_MAX * 3))
     ranked: List[dict] = []
     for r in results:
+        if not 0 <= r["index"] < len(fused):
+            logger.warning("重排返回越界 index={}，忽略该条", r.get("index"))
+            continue
         item = dict(fused[r["index"]])
         item["rerank_score"] = float(r["relevance_score"])
         ranked.append(item)
@@ -35,6 +39,11 @@ def rerank_nodes(state: QueryState) -> dict:
         if item["rerank_score"] < top_score * settings.RERANK_DROP_THRESHOLD:
             cut = i
             break
+    if top_score <= 0.0:
+        # 重排服务降级（全 0 分）：断崖截断逻辑失效，静默退回 RRF 原顺序。
+        record_event("rerank_degraded", {"reason": "all_zero_scores", "candidates": len(ranked)},
+                     severity="warning")
+        logger.warning("重排返回全 0 分（服务降级），按 RRF 原顺序取前 {} 条", len(ranked))
     k = max(settings.RERANK_TOP_K_MIN, min(cut, settings.RERANK_TOP_K_MAX))
     selected = ranked[:k]
 

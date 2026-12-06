@@ -51,6 +51,26 @@ def test_answer_guard_refuses_when_context_is_empty():
     assert report["status"] == "blocked_no_context"
 
 
+def test_answer_guard_accepts_arithmetically_derivable_numbers():
+    from query_process.nodes.node_answer import finalize_grounded_answer
+
+    # 2300 逐字有证据；1150 = 2300 / 2（人数 2 来自 query）；9999 无任何依据。
+    context = [{
+        "content": "总价2300元，交通1000元，门票500元，住宿800元。",
+        "metadata": {"file_title": "成都预算"},
+    }]
+    answer = "本次总费用2300元。人均1150元。另收9999元。"
+    safe, report = finalize_grounded_answer(
+        "2人去成都", answer, context, [{"file_title": "成都预算"}]
+    )
+
+    assert "2300元" in safe
+    assert "1150元" in safe
+    assert "9999元" not in safe
+    assert "9999元" in report["unsupported_numeric_claims"]
+    assert report["status"] == "guarded"
+
+
 def test_context_and_history_have_hard_budgets(monkeypatch):
     from app.conf.settings import settings
     from query_process.nodes.node_answer import compact_history, select_context

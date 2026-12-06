@@ -49,7 +49,7 @@ def item_confirm(state: QueryState) -> dict:
     if ambiguous_recommendation and not has_explicit_destination:
         question = (
             "您还没有明确目的地。请告诉我更偏好的区域、出发时间、预算和游玩偏好，"
-            f"或从知识库现有目的地中选择：{'、'.join(settings.DESTINATIONS)}。"
+            f"也可以先从这些热门方向中选择：{'、'.join(settings.DESTINATIONS)}。"
         )
         logger.info("主体确认：泛目的地推荐触发确定性澄清 | {}", raw_text)
         return {"confirmed_cities": [], "candidate_cities": [], "clarify_question": question}

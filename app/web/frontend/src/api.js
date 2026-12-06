@@ -73,13 +73,17 @@ export const api = {
  * SSE 流式问答：POST /api/chat，解析 event/data 帧并回调 handlers。
  * 事件顺序：start → citations → [image_citations] → [itinerary] → token×N → done / error
  */
-export async function streamChat(query, sessionId, handlers = {}, agentRunId = '') {
+export async function streamChat(query, sessionId, handlers = {}, agentRunId = '', retried = false) {
   const resp = await fetch('/api/chat', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, session_id: sessionId, agent_run_id: agentRunId }),
   })
+  if (resp.status === 401 && !retried) {
+    const refreshed = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' })
+    if (refreshed.ok) return streamChat(query, sessionId, handlers, agentRunId, true)
+  }
   if (!resp.ok || !resp.body) {
     let detail = resp.statusText
     try { detail = (await resp.json()).detail || detail } catch (e) { /* ignore */ }

@@ -22,6 +22,15 @@ def test_tenant_id_validation_and_auth_invariant(monkeypatch):
     with pytest.raises(RuntimeError, match="AUTH_ENABLED"):
         validate_multi_tenant_settings()
 
+    monkeypatch.setattr(settings, "MULTI_TENANT_ENABLED", False)
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "JWT_SECRET", "too-short")
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        validate_multi_tenant_settings()
+
+    monkeypatch.setattr(settings, "JWT_SECRET", "x" * 32)
+    validate_multi_tenant_settings()
+
 
 def test_default_tenant_filter_and_legacy_fail_closed(monkeypatch):
     from app.conf.settings import settings
@@ -114,6 +123,19 @@ def test_import_tasks_are_scoped_to_tenant_and_owner():
     assert task_utils.get_task(task_a, "tenant-a", "user-b") is None
     assert [row["task_id"] for row in task_utils.list_tasks("tenant-a", "user-a")] == [task_a]
     assert [row["task_id"] for row in task_utils.list_tasks("tenant-b", "user-b")] == [task_b]
+
+
+def test_import_tasks_reject_concurrent_job_for_same_tenant():
+    from app.utils import task_utils
+
+    with task_utils._lock:
+        task_utils._tasks.clear()
+    task_utils.create_task(2, tenant_id="tenant-a", user_id="user-a", exclusive=True)
+    with pytest.raises(task_utils.TaskAlreadyRunningError):
+        task_utils.create_task(3, tenant_id="tenant-a", user_id="user-b", exclusive=True)
+
+    # 不同租户可以并行导入，避免把多租户操作错误地串行化为全局锁。
+    task_utils.create_task(1, tenant_id="tenant-b", user_id="user-b", exclusive=True)
 
 
 def test_real_milvus_lite_counts_and_deletes_by_tenant(tmp_path, monkeypatch):

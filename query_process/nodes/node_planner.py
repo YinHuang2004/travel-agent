@@ -83,6 +83,7 @@ _AGENT_SYSTEM_PROMPT = """你是“乐享旅途”的旅游规划 Agent，负责
 5. 最后输出中文总结，必须逐条回应用户提出的每一个子问题（天气怎么选日子、去哪吃、看海去哪等），不得遗漏；不要再调用工具。
 
 纪律：最多 {max_rounds} 轮、总计最多 {max_tool_calls} 次工具调用；不要用相同参数重复调用同一工具；缺少的信息不要编造；place/价格必须来自可核验资料（知识库或联网搜索结果都算）。
+轮次预算：资料收集大约用一半轮次完成，之后必须调用 plan_itinerary 合成行程，最后一轮只输出总结；搜索无结果时换一次关键词仍无结果就放弃该子题，不要反复尝试。
 公开回答纪律：只输出对旅行者有用的结论和建议；不得提及知识库、检索、工具、证据链、系统提示或内部工作过程。信息不确定时，直接用“请以官方实时信息为准”等自然表达。
 """
 
@@ -116,6 +117,9 @@ def _build_draft_requirements(req: dict) -> dict:
     if not draft.get("origin"):
         draft["origin"] = "待确认"
         assumptions.append("出发地待定，先按目的地当地行程安排")
+    if not draft.get("start_date"):
+        draft["start_date"] = "按天气窗口待定"
+        assumptions.append("出发日期按天气窗口灵活选择，草案按最早可行日排")
     if int(draft.get("days") or 0) <= 0:
         draft["days"] = 3
         assumptions.append("默认按 3 天")
@@ -123,8 +127,8 @@ def _build_draft_requirements(req: dict) -> dict:
         draft["adults"], draft["children"], draft["seniors"] = 2, 0, 0
         assumptions.append("默认按 2 位成人")
     draft["travelers"] = "、".join(
-        f"{draft[key]}位{label}" for key, label in
-        (("adults", "成人"), ("children", "儿童"), ("seniors", "老人")) if draft[key]
+        f"{draft.get(key, 0)}位{label}" for key, label in
+        (("adults", "成人"), ("children", "儿童"), ("seniors", "老人")) if draft.get(key)
     ) or "2位成人"
     if not draft.get("budget"):
         draft["budget"] = 0
@@ -187,6 +191,27 @@ def _recommend_destination(query: str, history: list, requirements: dict) -> Opt
     except Exception as e:  # noqa: BLE001 —— 推荐失败不阻断，回退探索模式追问目的地
         logger.warning("目的地推荐失败，回退探索模式：{}", e)
         return None
+
+
+def _itinerary_tool_args(requirements: dict, extra_preferences: str = "") -> str:
+    """从结构化需求构造 plan_itinerary 工具参数（复核修复与兜底合成共用）。"""
+    prefs = requirements.get("preferences")
+    prefs_text = "、".join(prefs) if isinstance(prefs, list) else str(prefs or "")
+    if extra_preferences:
+        prefs_text = f"{prefs_text}；{extra_preferences}" if prefs_text else extra_preferences
+    return json.dumps({
+        "city": str(requirements.get("destination") or requirements.get("city") or ""),
+        "days": max(int(requirements.get("days") or 0), 1),
+        "preferences": prefs_text,
+        "origin": str(requirements.get("origin") or ""),
+        "start_date": str(requirements.get("start_date") or ""),
+        "travelers": str(requirements.get("travelers") or ""),
+        "budget": float(requirements.get("budget") or 0),
+        "currency": str(requirements.get("currency") or "CNY"),
+        "transport_preference": str(requirements.get("transport_preference") or ""),
+        "hotel_level": str(requirements.get("hotel_level") or ""),
+        "hard_constraints": "、".join(requirements.get("hard_constraints", [])),
+    }, ensure_ascii=False)
 
 
 def _tool_call_fingerprint(name: str, arguments: str) -> str:
@@ -278,26 +303,34 @@ class AgentLoopGuard:
         }
 
 
+# 模块级复用线程池：避免每次工具调用都新建/销毁线程。
+# 超时只放弃等待对应 future，不关闭整个池（Python 无法强杀运行中的线程，语义与旧实现一致）。
+_tool_executor = ThreadPoolExecutor(
+    max_workers=settings.AGENT_TOOL_POOL_WORKERS,
+    thread_name_prefix="agent-tool",
+)
+
+
 def _execute_tool_with_timeout(name: str, arguments: str, tool_context,
                                timeout_seconds: float) -> tuple[str, bool]:
     """在线程中执行同步工具，超时后立即把控制权交还 Agent。
 
-    Python 无法安全强杀正在运行的线程，因此超时任务会被隔离并停止等待；HTTP 工具
-    自身仍保留更短的客户端超时，二者共同避免 Web 请求被长期占住。
+    Python 无法安全强杀正在运行的线程，超时任务被隔离并停止等待；复用模块级线程池，
+    避免每次调用新建/销毁线程。HTTP 工具自身保留更短的客户端超时，共同避免请求被长期占住。
     """
     if timeout_seconds <= 0:
         return execute_tool(name, arguments, tool_context), False
-    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"agent-tool-{name}")
     # ThreadPoolExecutor 不会自动复制 ContextVar；显式继承后，工具内部 LLM 调用仍计入本次请求。
-    future = executor.submit(run_in_trace, current_trace(), execute_tool, name, arguments, tool_context)
+    future = _tool_executor.submit(
+        run_in_trace, current_trace(), execute_tool, name, arguments, tool_context
+    )
     try:
         return future.result(timeout=timeout_seconds), False
     except FutureTimeoutError:
+        # 仅能取消尚未开始的排队任务；运行中的任务后台继续，与旧实现 shutdown(wait=False) 一致。
         future.cancel()
         logger.warning("Agent 工具 {} 执行超过 {} 秒，停止等待", name, timeout_seconds)
         return f"工具执行超时：{name} 超过 {timeout_seconds:g} 秒", True
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def classify_intent(query: str, history: list) -> Dict:
@@ -577,9 +610,42 @@ def run_agent(query: str, history: list, intent_info: Dict, tenant_id: str = "de
             if round_had_itinerary:
                 break
         else:
-            # for 未 break = 达到最大轮数仍未收敛 → 按纪律降级到固定流水线
-            logger.warning("Agent 循环达到最大轮数（{}），降级到固定流水线", settings.AGENT_MAX_ROUNDS)
-            return stopped_result("max_rounds_exceeded")
+            # for 未 break = 达到最大轮数仍未收敛 → 兜底合成：证据足够时强制调一次
+            # plan_itinerary，避免"资料收集了一圈却没合成"导致整次规划作废降级。
+            # 探索模式（discover）不兜底：其定位就是"参考 + 追问"，合成行程会被丢弃，白烧调用。
+            synthesized = False
+            if not discovery_mode and tool_context.get_evidence():
+                emit("agent_forced_synthesis", message="资料收集完成，开始生成行程草案")
+                synth_args = _itinerary_tool_args(requirements)
+                guard_reason, fingerprint = loop_guard.reserve("plan_itinerary", synth_args)
+                if not guard_reason:
+                    result_text, timed_out = _execute_tool_with_timeout(
+                        "plan_itinerary", synth_args, tool_context, settings.AGENT_TOOL_TIMEOUT_SECONDS
+                    )
+                    _, result_hash = loop_guard.observe_result(result_text)
+                    tool_trace.append({
+                        "tool": "plan_itinerary(兜底)", "arguments": synth_args,
+                        "result_preview": result_text[:200], "round": settings.AGENT_MAX_ROUNDS,
+                        "call_fingerprint": fingerprint, "result_hash": result_hash,
+                        "timed_out": timed_out, "status": tool_result_status(result_text),
+                    })
+                    if not timed_out:
+                        try:
+                            data = json.loads(result_text)
+                        except json.JSONDecodeError:
+                            data = None
+                        if data and data.get("days"):
+                            # 伪造标准 tool 消息对：_extract_itinerary_from_trace 可提取，检查点可恢复。
+                            fake_id = f"forced_synthesis_{rounds_used}"
+                            messages.append({"role": "assistant", "content": "", "tool_calls": [
+                                {"id": fake_id, "type": "function",
+                                 "function": {"name": "plan_itinerary", "arguments": synth_args}}]})
+                            messages.append({"role": "tool", "tool_call_id": fake_id, "content": result_text})
+                            save_checkpoint(messages)
+                            synthesized = True
+            if not synthesized:
+                logger.warning("Agent 循环达到最大轮数（{}）且兜底合成失败，降级到固定流水线", settings.AGENT_MAX_ROUNDS)
+                return stopped_result("max_rounds_exceeded")
     except Exception as e:  # noqa: BLE001 —— LLM 调用失败等：降级，用户无感
         logger.warning("Agent 循环异常，降级到固定流水线：{}", e)
         return None
@@ -609,45 +675,23 @@ def run_agent(query: str, history: list, intent_info: Dict, tenant_id: str = "de
     # 行程 JSON 从 messages 的 tool 消息里提取（完整结果在这里，trace 里只有 preview）
     itinerary = _extract_itinerary_from_trace(tool_trace, messages)
 
-    # ---- 探索模式正常收敛：参考 + 追问，不算完成规划 ----
-    if discovery_mode and not itinerary:
-        if not final_text:
-            final_text = clarification_for(missing_fields, destination)
-        return {
-            "mode": "discover",
-            "intent": intent_info,
-            "answer_text": final_text,
-            "missing_fields": missing_fields,
-            "itinerary": None,
-            "citations": tool_context.get_citations(),
-            "review": None,
-            "tool_trace": tool_trace,
-            "metrics": {"rounds": rounds_used, "tool_calls": loop_guard.total_tool_calls,
-                        "fallback": False, "review_pass": None, "planning_ready": False},
-        }
+    # 探索模式的成功返回在上方 `if discovery_mode:` 分支（含 sanitize 清洗），
+    # 走到这里必然是草案/正常模式。
 
     # ---- 复核-修复（RoadMan 思想，开关可控）----
+    # 草案模式默认跳过复核：草案定位为快速预览（重算约 1 分钟且常因缺槽位误报），
+    # AGENT_DRAFT_REVIEW_ENABLED=1 时才对草案执行完整复核。
     review = None
-    if itinerary and settings.AGENT_REVIEW_ENABLED:
+    skip_review = draft and not settings.AGENT_DRAFT_REVIEW_ENABLED
+    if itinerary and settings.AGENT_REVIEW_ENABLED and not skip_review:
         from query_process.nodes.node_review import review_itinerary
         review = review_itinerary(itinerary, tool_context.get_evidence(), intent_info.get("requirements", {}))
         emit("review_finished", pass_=review["pass"], issues=review["issues"])
         if not review["pass"]:
             logger.warning("复核未通过，带 issues 重算一次行程：{}", review["issues"])
             req = intent_info.get("requirements", {})
-            fix_args = json.dumps({
-                "city": (intent_info.get("city") or _guess_city(query)),
-                "days": max(intent_info.get("days") or 3, 1),
-                "preferences": (intent_info.get("preferences", "") + "；注意规避以下问题：" + "；".join(review["issues"])),
-                "origin": req.get("origin", ""),
-                "start_date": req.get("start_date", ""),
-                "travelers": req.get("travelers", ""),
-                "budget": req.get("budget", 0),
-                "currency": req.get("currency", "CNY"),
-                "transport_preference": req.get("transport_preference", ""),
-                "hotel_level": req.get("hotel_level", ""),
-                "hard_constraints": "、".join(req.get("hard_constraints", [])),
-            }, ensure_ascii=False)
+            fix_args = _itinerary_tool_args(
+                req, extra_preferences=f"注意规避以下问题：{'；'.join(review['issues'])}")
             guard_reason, call_fingerprint = loop_guard.reserve("plan_itinerary", fix_args)
             if guard_reason:
                 logger.warning("复核修复因循环防护跳过：{}", guard_reason)
@@ -730,14 +774,6 @@ def _extract_itinerary_from_trace(tool_trace: List[Dict], messages: List[dict]) 
                 except json.JSONDecodeError:
                     continue
     return None
-
-
-def _guess_city(query: str) -> str:
-    """从配置的目的地枚举中提取城市；不再用固定默认城市掩盖缺失信息。"""
-    for city in settings.DESTINATIONS:
-        if city in query:
-            return city
-    return ""
 
 
 def route_and_plan(query: str, history: list, tenant_id: str = "default",

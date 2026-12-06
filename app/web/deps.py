@@ -114,9 +114,13 @@ def _extract_token(request: Request, cookie_name: str) -> Optional[str]:
 
 
 def get_current_user(request: Request) -> Dict:
-    """鉴权依赖：AUTH 关闭 → 匿名放行（tenant=default）；开启 → 401/用户信息。"""
+    """鉴权依赖：AUTH 关闭 → 匿名放行（tenant=default）；开启 → 401/用户信息。
+
+    匿名角色固定为 user（非 admin）：关闭认证只放宽"登录"，不放宽权限边界，
+    管理接口在 AUTH 关闭时应显式 403 而不是对所有人开放。
+    """
     if not settings.AUTH_ENABLED:
-        return {"id": 0, "username": "anonymous", "role": "admin", "tenant_id": settings.DEFAULT_TENANT}
+        return {"id": 0, "username": "anonymous", "role": "user", "tenant_id": settings.DEFAULT_TENANT}
     token = _extract_token(request, ACCESS_COOKIE)
     payload = decode_token(token, "access") if token else None
     if not payload:

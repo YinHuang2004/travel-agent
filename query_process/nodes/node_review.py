@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 
 from app.core.llm_client import chat_json_detailed
 from app.core.logger import logger
+from query_process.nodes.fact_check import fact_check_itinerary
 
 REVIEW_PROMPT = """你是旅游行程质检员。请结合用户约束和证据检查行程。
 
@@ -37,7 +38,9 @@ def _check_places_in_evidence(itinerary: dict, evidence: List[str]) -> Dict:
     for day in itinerary.get("days", []):
         for slot in day.get("time_slots", []):
             place = str(slot.get("place", "")).strip()
-            if place and place not in places and place != "资料未提及":
+            # 交通段（机场—机场、码头—岛这类连接性描述）天然无证据精确匹配，跳过证据校验。
+            if place and place not in places and place != "资料未提及" \
+                    and not any(sep in place for sep in ("—", "→", "–", "->")):
                 places.append(place)
     for place in places:
         needle = _normalize(place)
@@ -162,6 +165,11 @@ def review_itinerary(itinerary: dict, evidence: List[str],
         issues.append(f"LLM复核不可用，结果未通过完整质检：{str(exc)[:100]}")
         logger.warning("复核 LLM 调用失败，标记为未通过：{}", exc)
 
+    # 地图事实核验为增强层：未启用或外部失败时只产生 unverified，不产生误判 issue。
+    fact = fact_check_itinerary(itinerary, requirements)
+    issues.extend(fact.issues)
+    unverified.extend(fact.unverified)
+
     issues = list(dict.fromkeys(issues))
     unverified = list(dict.fromkeys(unverified))
     passed = reviewer_available and not issues
@@ -175,6 +183,7 @@ def review_itinerary(itinerary: dict, evidence: List[str],
             "missing": place_check["missing"],
             "support": place_check["support"],
         },
+        "fact_check": fact.as_dict(),
     }
     logger.info("行程复核：pass={} issues={} unverified={}", passed, issues, unverified)
     return result

@@ -89,12 +89,6 @@
             <div v-else class="assistant-message">
               <div class="assistant-avatar" aria-hidden="true"><span></span></div>
               <div class="assistant-content">
-                <div v-if="m.status && m.typing" class="agent-status">
-                  <span class="status-pulse"></span>{{ m.status }}
-                </div>
-                <ul v-if="m.steps?.length" class="agent-steps" aria-label="思考过程">
-                  <li v-for="(s, k) in m.steps" :key="k">{{ s }}</li>
-                </ul>
                 <div class="markdown-body" v-html="renderMarkdown(m.content)"></div>
                 <span v-if="m.typing" class="cursor"></span>
 
@@ -131,11 +125,6 @@
                       <div><strong>{{ c.file_title }}</strong><small v-if="c.category === '视频'">{{ c.start_time }}～{{ c.end_time }}</small></div>
                     </li>
                   </ol>
-                </details>
-
-                <details v-if="m.metrics" class="metrics-details">
-                  <summary>运行详情</summary>
-                  <p>{{ m.metrics.mode === 'rag' ? 'RAG' : 'Agent' }} · {{ m.metrics.rounds || 0 }} 轮 · {{ m.metrics.tool_calls || 0 }} 次工具 · {{ m.metrics.trace?.usage?.total_tokens || 0 }} tokens<span v-if="m.metrics.fallback"> · 已降级</span></p>
                 </details>
 
                 <div v-if="!m.typing && m.content" class="message-actions">

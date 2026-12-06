@@ -3,8 +3,12 @@
 
 - 登录/刷新成功通过 Set-Cookie 下发 httpOnly 令牌（浏览器主路径）；
 - 响应体同时返回 access token（CLI/评估脚本用 Bearer 兼容路径）；
-- refresh 落库可吊销：logout 吊销 + 清 cookie；被吊销/过期的 refresh 一律 401。
+- refresh 落库可吊销：logout 吊销 + 清 cookie；被吊销/过期的 refresh 一律 401；
+- 登录失败限流：同账号 5 次失败锁 10 分钟（进程内，防公网暴力破解）。
 """
+import threading
+import time
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,8 +18,46 @@ from app.utils import auth_store
 from app.web.deps import (ACCESS_COOKIE, REFRESH_COOKIE, check_csrf, clear_auth_cookies,
                           create_access_token, create_refresh_token, decode_token, get_current_user,
                           set_auth_cookies)
+from app.web.rate_limit import limiter
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+# ---- 登录失败限流（进程内；多副本部署时应改用共享存储或反代限流）----
+_login_limit_lock = threading.Lock()
+_login_failures: dict = {}          # username -> [fail_count, locked_until_epoch]
+_LOGIN_MAX_FAILS = 5
+_LOGIN_LOCK_SECONDS = 600
+
+
+def _login_locked(username: str) -> int:
+    """返回该账号剩余锁定秒数；未锁定返回 0。"""
+    with _login_limit_lock:
+        entry = _login_failures.get(username)
+        if not entry:
+            return 0
+        fail_count, locked_until = entry
+        remaining = int(locked_until - time.time())
+        if remaining <= 0 and fail_count >= _LOGIN_MAX_FAILS:
+            # 锁定期结束：清零重新计数
+            _login_failures.pop(username, None)
+            return 0
+        return max(0, remaining)
+
+
+def _register_login_failure(username: str) -> None:
+    """记录一次登录失败；达到阈值即锁定。"""
+    with _login_limit_lock:
+        entry = _login_failures.setdefault(username, [0, 0.0])
+        entry[0] += 1
+        if entry[0] >= _LOGIN_MAX_FAILS:
+            entry[1] = time.time() + _LOGIN_LOCK_SECONDS
+            logger.warning("登录限流触发：{} 失败 {} 次，锁定 {} 秒", username, entry[0], _LOGIN_LOCK_SECONDS)
+
+
+def _clear_login_failures(username: str) -> None:
+    """登录成功后清零失败计数。"""
+    with _login_limit_lock:
+        _login_failures.pop(username, None)
 
 
 class RegisterReq(BaseModel):
@@ -32,6 +74,7 @@ class LoginReq(BaseModel):
 
 
 @router.post("/register")
+@limiter.limit(settings.RATE_LIMIT_AUTH)
 def register(req: RegisterReq, response: Response, request: Request):
     """公开注册固定创建普通用户；管理员只能由服务端受信任初始化流程创建。"""
     check_csrf(request)
@@ -48,13 +91,19 @@ def register(req: RegisterReq, response: Response, request: Request):
 
 
 @router.post("/login")
+@limiter.limit(settings.RATE_LIMIT_LOGIN)
 def login(req: LoginReq, response: Response, request: Request):
-    """登录：校验密码 → 签发 access+refresh → httpOnly Cookie 下发。"""
+    """登录：校验密码 → 签发 access+refresh → httpOnly Cookie 下发。失败 5 次锁定 10 分钟。"""
     check_csrf(request)
+    locked = _login_locked(req.username)
+    if locked:
+        raise HTTPException(429, f"登录失败次数过多，请 {max(1, locked // 60)} 分钟后再试")
     user = auth_store.authenticate(req.username, req.password)
     if not user:
+        _register_login_failure(req.username)
         logger.warning("登录失败：{}", req.username)
         raise HTTPException(401, "用户名或密码错误")
+    _clear_login_failures(req.username)
     access = create_access_token(user)
     refresh = create_refresh_token(user)
     set_auth_cookies(response, access, refresh)
@@ -64,6 +113,7 @@ def login(req: LoginReq, response: Response, request: Request):
 
 
 @router.post("/refresh")
+@limiter.limit(settings.RATE_LIMIT_AUTH)
 def refresh(request: Request, response: Response):
     """刷新 access：校验 refresh cookie/Bearer（未过期且未吊销）→ 换发新 access + 新 refresh（旋转）。"""
     check_csrf(request)

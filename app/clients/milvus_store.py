@@ -17,7 +17,9 @@ from app.core.logger import logger
 from app.utils.tenant_utils import TenantIsolationError, validate_tenant_id
 
 _client: Optional[MilvusClient] = None
-_client_lock = threading.Lock()
+# collection ensure 会在持锁期间复用 get_client()；必须使用可重入锁，避免首次
+# 初始化时同一线程二次获取普通 Lock 造成永久自锁。
+_client_lock = threading.RLock()
 _MILVUS_GRPC_OPTIONS = {
     # PyMilvus 3.0.2 默认频繁发送 keepalive，且允许空闲 ping；Milvus Lite 会以
     # ENHANCE_YOUR_CALM / too_many_pings 主动断开。空闲禁 ping，活动连接放宽到 2 分钟。
@@ -107,71 +109,88 @@ def _tenant_expr(collection_name: str, tenant_id: Optional[str]) -> str:
     return f"tenant_id == {json.dumps(tenant, ensure_ascii=False)}"
 
 
-def _ensure_chunks_collection() -> None:
-    """创建并加载切片集合；已存在的集合只尝试恢复到可检索状态。"""
-    client = get_client()
-    if _has_collection(settings.CHUNKS_COLLECTION):
-        # milvus-lite 集合重启后为 released，检索前需确保已 load
-        try:
-            client.load_collection(settings.CHUNKS_COLLECTION)
-        except Exception:  # noqa: BLE001 —— 已加载会抛"already loaded"，忽略
-            pass
-        return
-    schema = client.create_schema(auto_id=False)
-    schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=256)
-    schema.add_field("content", DataType.VARCHAR, max_length=65535)
-    schema.add_field("city", DataType.VARCHAR, max_length=64)
-    schema.add_field("category", DataType.VARCHAR, max_length=64)
-    schema.add_field("file_title", DataType.VARCHAR, max_length=256)
-    schema.add_field("source_path", DataType.VARCHAR, max_length=512)
-    schema.add_field("part", DataType.INT64)
-    # 默认值允许迁移后的旧文档与新文档共用同一读取路径。
-    schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
-    schema.add_field("file_hash", DataType.VARCHAR, max_length=64, default_value="")
-    schema.add_field("updated_at", DataType.VARCHAR, max_length=32, default_value="")
-    schema.add_field("chunk_type", DataType.VARCHAR, max_length=16, default_value="text")   # text|video|image
-    schema.add_field("start_time", DataType.VARCHAR, max_length=16, default_value="")       # 视频片段起
-    schema.add_field("end_time", DataType.VARCHAR, max_length=16, default_value="")         # 视频片段止
-    schema.add_field("video_title", DataType.VARCHAR, max_length=256, default_value="")     # 视频标题
-    schema.add_field("scenic_area", DataType.VARCHAR, max_length=256, default_value="")     # 所属景区
-    schema.add_field("image_url", DataType.VARCHAR, max_length=512, default_value="")       # 图片公网地址
-    schema.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
-    schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
+def _ensure_chunks_collection(allow_create: bool = True) -> None:
+    """确保切片集合存在并加载；检索路径集合缺失时 fail-fast，绝不静默建空集合。
 
-    index_params = client.prepare_index_params()
-    index_params.add_index(field_name="dense", index_type="FLAT", metric_type="IP")
-    index_params.add_index(field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="IP")
-    client.create_collection(settings.CHUNKS_COLLECTION, schema=schema, index_params=index_params)
-    client.load_collection(settings.CHUNKS_COLLECTION)
-    logger.info("创建集合并加载 {}", settings.CHUNKS_COLLECTION)
+    allow_create=True 仅用于导入管线显式重建场景；检索/预热路径集合缺失意味着
+    知识库为空或连错库路径，静默建空集合会把这类错误放大成"检索永远 0 条"。
+    整个 ensure 序列持有 _client_lock，避免预热线程与首请求竞态重复创建。
+    """
+    with _client_lock:
+        client = get_client()
+        if _has_collection(settings.CHUNKS_COLLECTION):
+            # milvus-lite 集合重启后为 released，检索前需确保已 load
+            try:
+                client.load_collection(settings.CHUNKS_COLLECTION)
+            except Exception:  # noqa: BLE001 —— 已加载会抛"already loaded"，忽略
+                pass
+            return
+        if not allow_create:
+            raise RuntimeError(
+                f"知识库集合 {settings.CHUNKS_COLLECTION} 不存在：知识库为空或 Milvus 路径配置错误，"
+                "请先执行知识库导入（管理员页 /api/import）"
+            )
+        schema = client.create_schema(auto_id=False)
+        schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=256)
+        schema.add_field("content", DataType.VARCHAR, max_length=65535)
+        schema.add_field("city", DataType.VARCHAR, max_length=64)
+        schema.add_field("category", DataType.VARCHAR, max_length=64)
+        schema.add_field("file_title", DataType.VARCHAR, max_length=256)
+        schema.add_field("source_path", DataType.VARCHAR, max_length=512)
+        schema.add_field("part", DataType.INT64)
+        # 默认值允许迁移后的旧文档与新文档共用同一读取路径。
+        schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
+        schema.add_field("file_hash", DataType.VARCHAR, max_length=64, default_value="")
+        schema.add_field("updated_at", DataType.VARCHAR, max_length=32, default_value="")
+        schema.add_field("chunk_type", DataType.VARCHAR, max_length=16, default_value="text")   # text|video|image
+        schema.add_field("start_time", DataType.VARCHAR, max_length=16, default_value="")       # 视频片段起
+        schema.add_field("end_time", DataType.VARCHAR, max_length=16, default_value="")         # 视频片段止
+        schema.add_field("video_title", DataType.VARCHAR, max_length=256, default_value="")     # 视频标题
+        schema.add_field("scenic_area", DataType.VARCHAR, max_length=256, default_value="")     # 所属景区
+        schema.add_field("image_url", DataType.VARCHAR, max_length=512, default_value="")       # 图片公网地址
+        schema.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
+        schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
+
+        index_params = client.prepare_index_params()
+        index_params.add_index(field_name="dense", index_type="FLAT", metric_type="IP")
+        index_params.add_index(field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="IP")
+        client.create_collection(settings.CHUNKS_COLLECTION, schema=schema, index_params=index_params)
+        client.load_collection(settings.CHUNKS_COLLECTION)
+        logger.info("创建集合并加载 {}", settings.CHUNKS_COLLECTION)
 
 
-def _ensure_names_collection() -> None:
-    """创建并加载主体名集合，用于目的地确认阶段的轻量混合检索。"""
-    client = get_client()
-    if _has_collection(settings.ITEM_NAME_COLLECTION):
-        try:
-            client.load_collection(settings.ITEM_NAME_COLLECTION)
-        except Exception:  # noqa: BLE001
-            pass
-        return
-    schema = client.create_schema(auto_id=False)
-    schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=256)
-    schema.add_field("name", DataType.VARCHAR, max_length=512)
-    schema.add_field("city", DataType.VARCHAR, max_length=64)
-    schema.add_field("category", DataType.VARCHAR, max_length=64)
-    schema.add_field("file_title", DataType.VARCHAR, max_length=256)
-    # v2：租户隔离字段（主体名集合同样按租户过滤）
-    schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
-    schema.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
-    schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
+def _ensure_names_collection(allow_create: bool = True) -> None:
+    """创建并加载主体名集合；检索路径集合缺失时 fail-fast（同 chunks 集合纪律）。"""
+    with _client_lock:
+        client = get_client()
+        if _has_collection(settings.ITEM_NAME_COLLECTION):
+            try:
+                client.load_collection(settings.ITEM_NAME_COLLECTION)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if not allow_create:
+            raise RuntimeError(
+                f"知识库集合 {settings.ITEM_NAME_COLLECTION} 不存在：知识库为空或 Milvus 路径配置错误，"
+                "请先执行知识库导入（管理员页 /api/import）"
+            )
+        schema = client.create_schema(auto_id=False)
+        schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=256)
+        schema.add_field("name", DataType.VARCHAR, max_length=512)
+        schema.add_field("city", DataType.VARCHAR, max_length=64)
+        schema.add_field("category", DataType.VARCHAR, max_length=64)
+        schema.add_field("file_title", DataType.VARCHAR, max_length=256)
+        # v2：租户隔离字段（主体名集合同样按租户过滤）
+        schema.add_field("tenant_id", DataType.VARCHAR, max_length=64, default_value="default")
+        schema.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
+        schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
 
-    index_params = client.prepare_index_params()
-    index_params.add_index(field_name="dense", index_type="FLAT", metric_type="IP")
-    index_params.add_index(field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="IP")
-    client.create_collection(settings.ITEM_NAME_COLLECTION, schema=schema, index_params=index_params)
-    client.load_collection(settings.ITEM_NAME_COLLECTION)
-    logger.info("创建集合并加载 {}", settings.ITEM_NAME_COLLECTION)
+        index_params = client.prepare_index_params()
+        index_params.add_index(field_name="dense", index_type="FLAT", metric_type="IP")
+        index_params.add_index(field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="IP")
+        client.create_collection(settings.ITEM_NAME_COLLECTION, schema=schema, index_params=index_params)
+        client.load_collection(settings.ITEM_NAME_COLLECTION)
+        logger.info("创建集合并加载 {}", settings.ITEM_NAME_COLLECTION)
 
 
 def reset_collections(tenant_id: str = None) -> None:
@@ -304,7 +323,7 @@ def hybrid_search_chunks(query_dense: List[float], query_sparse: Dict,
 
     标量过滤：city（范围检索）+ tenant_id。多租户模式遇到 legacy schema 时 fail-closed。
     """
-    _ensure_chunks_collection()
+    _ensure_chunks_collection(allow_create=False)
     exprs = [_expr_for_cities(confirmed_cities or []),
              _tenant_expr(settings.CHUNKS_COLLECTION, tenant_id)]
     expr = _and_expr(exprs) or None
@@ -351,33 +370,6 @@ def hybrid_search_chunks(query_dense: List[float], query_sparse: Dict,
     return hits
 
 
-def hybrid_search_item_names(query_dense: List[float], query_sparse: Dict, top_k: int = 5,
-                             tenant_id: Optional[str] = None) -> List[Dict]:
-    """主体名混合检索（对应原版 kb_item_names 检索）：返回 [{name, city, category, score}]。"""
-    _ensure_names_collection()
-    expr = _tenant_expr(settings.ITEM_NAME_COLLECTION, tenant_id)
-    req_dense = AnnSearchRequest(data=[query_dense], anns_field="dense",
-                                 param={"metric_type": "IP"}, limit=top_k, expr=expr or None)
-    req_sparse = AnnSearchRequest(data=[query_sparse], anns_field="sparse",
-                                  param={"metric_type": "IP"}, limit=top_k, expr=expr or None)
-    res = get_client().hybrid_search(
-        settings.ITEM_NAME_COLLECTION,
-        reqs=[req_dense, req_sparse],
-        ranker=RRFRanker(settings.RRF_K),
-        limit=top_k,
-        output_fields=["name", "city", "category", "file_title"],
-    )
-    hits = []
-    for r in res[0]:
-        e = r["entity"]
-        hits.append({
-            "name": e.get("name", ""),
-            "city": e.get("city", ""),
-            "category": e.get("category", ""),
-            "score": float(r.get("distance", 0.0)),
-        })
-    return hits
-
 
 def count_chunks(tenant_id: Optional[str] = None) -> int:
     """返回当前租户切片行数；多租户模式禁止返回无范围的全局计数。"""
@@ -397,14 +389,13 @@ def hybrid_search_item_names_norm(query_dense: List[float], query_sparse: Dict, 
                                   tenant_id: Optional[str] = None) -> List[Dict]:
     """主体名检索（归一化相似度 0~1）：与原版 node_item_name_confirm 完全对齐。
 
-    区别：hybrid_search_item_names 用 RRFRanker（返回 RRF 分，用于排序）；
-    本方法用 WeightedRanker(0.8, 0.2, norm_score=True) 返回归一化相似度，
-    量纲对齐原版四级阈值（>0.95 确信 / 0.8~0.95 候选 / 0.6~0.8 疑似 / <0.6 丢弃）。
+    与原版对齐的 WeightedRanker(0.8, 0.2, norm_score=True) 返回归一化相似度，
+    量纲对齐四级阈值（>0.95 确信 / 0.8~0.95 候选 / 0.6~0.8 疑似 / <0.6 丢弃）。
     注意：旅游场景"目的地"语义匹配归一化分数整体偏低（正确命中约 0.64~0.67），
     阈值已在 node_item_confirm 按实际分布标定，机制与原版一致。
     v2：支持 tenant_id 过滤（多租户行级隔离）。
     """
-    _ensure_names_collection()
+    _ensure_names_collection(allow_create=False)
     expr = _tenant_expr(settings.ITEM_NAME_COLLECTION, tenant_id) or None
     req_dense = AnnSearchRequest(data=[query_dense], anns_field="dense",
                                  param={"metric_type": "IP"}, limit=top_k, expr=expr)
@@ -413,7 +404,9 @@ def hybrid_search_item_names_norm(query_dense: List[float], query_sparse: Dict, 
     res = get_client().hybrid_search(
         settings.ITEM_NAME_COLLECTION,
         reqs=[req_dense, req_sparse],
-        ranker=WeightedRanker(0.8, 0.2),
+        # norm_score=True：稀疏 IP 分无界，不归一化会让总分突破 1.0，
+        # 导致 item_confirm 的 0.64/0.62/0.60 阈值形同虚设（误锁 confirmed_cities）。
+        ranker=WeightedRanker(0.8, 0.2, norm_score=True),
         limit=top_k,
         output_fields=["name", "city", "category", "file_title"],
     )

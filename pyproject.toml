@@ -20,17 +20,17 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "pydantic>=2.7.0",
     "oss2>=2.19.1",
-    "openai-agents>=0.24.0",
     "pyjwt>=2.15.1",
     "bcrypt>=5.0.0",
     "milvus-lite>=3.2.2",
     "flagembedding>=1.4.2",
+    "slowapi>=0.1.10",
 ]
 
 # 项目下配置环境变量(更推荐)
 [[tool.uv.index]]
 name = "tsinghua"
-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+url = "https://mirrors.aliyun.com/pypi/simple/"
 default = true
 
 [dependency-groups]
@@ -41,3 +41,6 @@ dev = [
 [tool.uv]
 # 纯脚本项目，不做包构建（无 src 布局）
 package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

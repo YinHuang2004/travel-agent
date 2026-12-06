@@ -9,10 +9,20 @@ _tasks: Dict[str, Dict] = {}
 _lock = threading.Lock()
 
 
-def create_task(total_files: int, tenant_id: str = "default", user_id: str = "0") -> str:
+class TaskAlreadyRunningError(RuntimeError):
+    """同一租户已有导入任务运行时拒绝创建第二个任务。"""
+
+
+def create_task(total_files: int, tenant_id: str = "default", user_id: str = "0",
+                exclusive: bool = False) -> str:
     """建立带租户和所有者归属的内存导入任务并返回短 ID。"""
     task_id = f"import_{uuid.uuid4().hex[:8]}"
     with _lock:
+        if exclusive and any(
+            task.get("tenant_id") == tenant_id and task.get("status") == "running"
+            for task in _tasks.values()
+        ):
+            raise TaskAlreadyRunningError(f"租户 {tenant_id} 已有导入任务运行中")
         _tasks[task_id] = {
             "task_id": task_id,
             "tenant_id": tenant_id,

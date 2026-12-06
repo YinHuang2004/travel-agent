@@ -100,13 +100,32 @@ class Settings:
     AGENT_MAX_TOOL_CALLS: int = int(os.getenv("AGENT_MAX_TOOL_CALLS", "12"))  # 单次任务工具调用总预算
     AGENT_MAX_SAME_TOOL_CALLS: int = int(os.getenv("AGENT_MAX_SAME_TOOL_CALLS", "2"))  # 相同工具+参数上限
     AGENT_MAX_NO_PROGRESS: int = int(os.getenv("AGENT_MAX_NO_PROGRESS", "2"))  # 连续相同结果上限
-    AGENT_TOOL_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TOOL_TIMEOUT_SECONDS", "45"))  # 单工具超时
+    AGENT_TOOL_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TOOL_TIMEOUT_SECONDS", "120"))  # 单工具超时（plan_itinerary 合成完整行程 JSON 需要大余量）
+    AGENT_TOOL_POOL_WORKERS: int = int(os.getenv("AGENT_TOOL_POOL_WORKERS", "4"))  # 复用工具线程池大小，多会话并发时生效
     AGENT_TOOL_MAX_OUTPUT_CHARS: int = int(os.getenv("AGENT_TOOL_MAX_OUTPUT_CHARS", "12000"))
     AGENT_REVIEW_ENABLED: bool = os.getenv("AGENT_REVIEW_ENABLED", "1") == "1"  # 规划结果复核
+    AGENT_DRAFT_REVIEW_ENABLED: bool = os.getenv("AGENT_DRAFT_REVIEW_ENABLED", "0") == "1"  # 草案模式是否走完整复核（默认关：草案定位为快速预览，复核重算约 1 分钟且常因缺槽位误报）
     AGENT_DRAFT_ENABLED: bool = os.getenv("AGENT_DRAFT_ENABLED", "1") == "1"    # 目的地明确但缺槽位时先出草案行程再追问（关闭=探索模式）
     AGENT_MODEL: str = os.getenv("AGENT_MODEL", "")                    # 空 = 沿用 LLM_MODEL
     AGENT_RUN_DB_PATH: str = os.path.join(BASE_DIR, os.getenv("AGENT_RUN_DB_PATH", "./data/agent_runs.db").lstrip("./"))
-    AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "180"))
+    AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "300"))
+
+    # ---- 高德地图：事实核验增量（地理编码 / POI 营业时间 / 驾车距离），含本地缓存与配额护栏 ----
+    AMAP_ENABLED: bool = os.getenv("AMAP_ENABLED", "0") == "1"          # 拿到 Web 服务 Key 后置 1
+    AMAP_API_KEY: str = os.getenv("AMAP_API_KEY", "")
+    AMAP_BASE: str = os.getenv("AMAP_BASE", "https://restapi.amap.com/v3")
+    AMAP_CACHE_DIR: str = os.path.join(BASE_DIR, os.getenv("AMAP_CACHE_DIR", "./data/cache/amap").lstrip("./"))
+    AMAP_DAILY_CALL_LIMIT: int = int(os.getenv("AMAP_DAILY_CALL_LIMIT", "30"))  # 每日真实调用软上限，防调试死循环
+    AMAP_HTTP_TIMEOUT: float = float(os.getenv("AMAP_HTTP_TIMEOUT", "10"))
+    AMAP_CACHE_TTL_SECONDS: int = int(os.getenv("AMAP_CACHE_TTL_SECONDS", "2592000"))  # 缓存默认 30 天，地理数据变化慢
+    AMAP_CACHE_MAX_ENTRIES: int = int(os.getenv("AMAP_CACHE_MAX_ENTRIES", "500"))       # 文件缓存条目上限，超量淘汰最旧
+
+    # ---- 接口级限流（slowapi）：按用户/IP 分桶，阈值为 slowapi 规则字符串；多副本部署需换 Redis 存储 ----
+    RATE_LIMIT_ENABLED: bool = os.getenv("RATE_LIMIT_ENABLED", "1") == "1"
+    RATE_LIMIT_CHAT: str = os.getenv("RATE_LIMIT_CHAT", "30/minute")
+    RATE_LIMIT_IMPORT: str = os.getenv("RATE_LIMIT_IMPORT", "5/minute")
+    RATE_LIMIT_LOGIN: str = os.getenv("RATE_LIMIT_LOGIN", "10/minute")
+    RATE_LIMIT_AUTH: str = os.getenv("RATE_LIMIT_AUTH", "10/minute")
 
     # 权限、令牌和多租户；默认关闭便于本地单用户运行。
     AUTH_ENABLED: bool = os.getenv("AUTH_ENABLED", "0") == "1"

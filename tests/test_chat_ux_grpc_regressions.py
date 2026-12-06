@@ -41,6 +41,28 @@ def test_milvus_client_uses_calm_idle_keepalive_and_is_reused(monkeypatch):
     assert options["grpc.keepalive_time_ms"] >= 60_000
 
 
+def test_milvus_collection_ensure_can_initialize_client_without_self_deadlock(monkeypatch):
+    from app.clients import milvus_store
+
+    class FakeMilvusClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def has_collection(self, _name):
+            return True
+
+        def load_collection(self, _name):
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(milvus_store, "MilvusClient", FakeMilvusClient)
+    monkeypatch.setattr(milvus_store, "_client", None)
+    milvus_store._ensure_chunks_collection(allow_create=False)
+    assert milvus_store._client is not None
+
+
 def test_chat_persists_user_and_emits_start_before_agent_work(monkeypatch):
     from app.web import main
 
@@ -73,9 +95,14 @@ def test_chat_persists_user_and_emits_start_before_agent_work(monkeypatch):
     monkeypatch.setattr(main.agent_run_store, "should_cancel", lambda *_args: False)
 
     async def exercise():
+        from starlette.requests import Request
+        request = Request({
+            "type": "http", "method": "POST", "scheme": "http",
+            "path": "/api/chat", "headers": [], "query_string": b"",
+        })
         response = await main.chat(
             main.ChatRequest(query="我想去桂林"),
-            object(),
+            request,
             user={"id": 7},
             tenant="default",
         )

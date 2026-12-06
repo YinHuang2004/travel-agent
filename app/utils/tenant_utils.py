@@ -20,9 +20,11 @@ def validate_tenant_id(tenant_id: str) -> str:
 
 
 def validate_multi_tenant_settings() -> None:
-    """启动前校验：多租户必须建立在认证之上，默认租户也必须合法。"""
+    """启动前校验租户与认证安全不变量。"""
     from app.conf.settings import settings
 
     validate_tenant_id(settings.DEFAULT_TENANT)
     if settings.MULTI_TENANT_ENABLED and not settings.AUTH_ENABLED:
         raise RuntimeError("MULTI_TENANT_ENABLED=1 时必须同时设置 AUTH_ENABLED=1")
+    if settings.AUTH_ENABLED and len(settings.JWT_SECRET) < 32:
+        raise RuntimeError("AUTH_ENABLED=1 时 JWT_SECRET 必须配置且长度不少于 32 个字符")

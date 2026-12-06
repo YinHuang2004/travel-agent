@@ -9,7 +9,19 @@ __pycache__/
 # 运行时数据（向量库/索引/历史/日志不入库）
 data/milvus_travel.db/
 data/history.db
+data/auth.db
+data/agent_runs.db
+data/kb_registry.db
+data/traces/
 data/backups/
+data/cache/
+# 评测运行产物（数据集 *_case_base.jsonl、eval_set.jsonl 与 evidence 截图仍入库）
+data/eval/*_results_*.json
+data/eval/results_*.json
+data/eval/failure_lab_results_*.json
+data/eval/bad_cases.md
+data/eval/baseline.md
+data/eval/report_*.md
 logs/
 temp-files/
 import_log.txt
